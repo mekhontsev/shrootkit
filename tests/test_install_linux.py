@@ -67,7 +67,14 @@ if Path(sys.argv[0]).name == "magicdesk" and args and args[0] == "get_state":
         sys.exit(2)
     print(os.environ["TEST_VERSION_CODE"])
     sys.exit(int(os.environ.get("TEST_VERSION_STATUS", "0")))
-if args[:2] == ["dns", "--check"]:
+if args == ["--print-library"]:
+    print(os.environ.get("SHROOT_LIBRARY") or str(Path(os.environ["HOME"]) / "native-library"))
+    sys.exit(0)
+if args == ["--help"]:
+    print("  --version | --probe | format" if os.environ.get("TEST_HAS_PROBE", os.environ.get("MAGICDESK_GUEST_LIBRARIES")) else "  --version | format")
+    sys.exit(0)
+if Path(sys.argv[0]).name == "magicdesk" and args[:3] == ["linux", "dns", "--print"]:
+    args = args[1:]
     import ipaddress
     with open(os.environ["TEST_DNS_LOG"], "a") as log:
         log.write(json.dumps(args) + "\n")
@@ -76,12 +83,14 @@ if args[:2] == ["dns", "--check"]:
         if error:
             print(error, file=sys.stderr)
             sys.exit(1)
+        print("nameserver 192.0.2.53")
     elif args[2] != "preserve":
         try:
             addresses = args[2].split(",")
             assert 1 <= len(addresses) <= 3
             for address in addresses:
                 ipaddress.ip_address(address)
+                print("nameserver " + address)
         except (ValueError, AssertionError):
             print("Invalid DNS server addresses", file=sys.stderr)
             sys.exit(1)
@@ -92,11 +101,9 @@ with open(os.environ["TEST_LOG"], "a") as log:
 stage = args[0]
 if stage == "--probe":
     print(os.environ.get("TEST_RUNTIME_FEATURES", "machine-entry=1"))
-if stage == "--print-library":
-    print(str(Path(os.environ["HOME"]) / "native-library"))
 if stage == "resolve":
     sys.exit(0 if args[1] in os.environ.get("TEST_ENVIRONMENTS", "").splitlines() else 1)
-if args in (["image", "rootfs-formats"], ["rootfs-formats"]):
+if args == ["rootfs-formats"]:
     print(os.environ.get("TEST_ROOTFS_FORMATS", "tar\ngzip\nzstd\nxz"))
     sys.exit(int(os.environ.get("TEST_FORMATS_STATUS", "0")))
 if stage == "path":
@@ -122,7 +129,7 @@ if Path(sys.argv[0]).name == "curl":
     print(os.environ.get("TEST_HTTP_STATUS", "200"), end="")
     sys.exit(int(os.environ.get("TEST_CURL_EXIT", "0")))
 if stage == "list":
-    print(os.environ.get("TEST_ENVIRONMENTS", ""))
+    print(json.dumps([{"name": n} for n in os.environ.get("TEST_ENVIRONMENTS", "").splitlines()]))
 if stage in ("exec", "login"):
     bootstrap = Path(os.environ['TEST_PAYLOAD'] + '.bootstrap')
     initial = os.environ.get('TEST_NIXOS_UNACTIVATED') and not bootstrap.exists()
@@ -249,8 +256,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
             self.log.unlink(missing_ok=True)
             result = self.run_script('--yes', '--distro', 'alpine', '--dns', dns, MAGICDESK_GUEST_LIBRARIES='')
             self.assertNotEqual(0, result.returncode)
-            self.assertEqual([['--print-library']], self.calls())
-        self.log.unlink()
+            self.assertEqual([], self.calls())
         result = self.run_script('--yes', '--resume', '--name', 'debian', '--gui', 'none', MAGICDESK_GUEST_LIBRARIES='')
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertTrue(all(c[0] in ('--print-library', '--version', 'login') for c in self.calls()))
@@ -272,10 +278,10 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                 self.dns_log.unlink(missing_ok=True)
                 result = self.run_script('--yes', '--dns', policy)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual([['dns', '--check', 'system']], self.dns_checks())
+                self.assertEqual([['dns', '--print', 'system']], self.dns_checks())
                 install = next(c for c in self.calls() if c[0] == 'install')
-                self.assertEqual(['--dns', 'system'], install[-2:])
-                self.assertIn(['dns', 'debian', 'system', '--replace'], self.calls())
+                self.assertEqual(['--replace-resolver', 'nameserver 192.0.2.53\n'], install[-2:])
+                self.assertFalse(any(c[0] in ('dns', 'resolver') for c in self.calls()))
                 self.assertIn('Network: Current network (DNS saved once; editable in Linux)', result.stdout)
 
     @unittest.skipUnless(hasattr(os, 'openpty'), 'PTY required')
@@ -285,13 +291,13 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         self.assertIn('preserve  Keep the Linux image/current Linux DNS settings', output)
         self.assertIn('Network [auto]', output)
         self.assertGreater(output.index('Network [auto]'), output.index('Additional settings?'))
-        self.assertEqual([['dns', '--check', 'system']], self.dns_checks())
+        self.assertEqual([['dns', '--print', 'system']], self.dns_checks())
         self.assertIn('Linux is ready: work', output)
 
     def test_invalid_explicit_dns_is_checked_without_touching_an_image(self):
         result = self.run_script('--yes', '--dns', 'invalid')
         self.assertEqual(1, result.returncode)
-        self.assertEqual([['dns', '--check', 'invalid']], self.dns_checks())
+        self.assertEqual([], self.dns_checks())
         self.assertEqual([], self.calls())
 
     def test_resume_keeps_resolver_without_requiring_android_network(self):
@@ -441,9 +447,9 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                                 TEST_DNS_ERROR='No active-network DNS servers')
         self.assertGreater(output.index('Cannot prepare guest DNS'), output.index('Additional settings?'))
         self.assertEqual(1, output.count('Distribution ['))
-        self.assertEqual([['dns', '--check', value] for value in ('system', 'system', 'invalid', '192.0.2.1')], self.dns_checks())
+        self.assertEqual([['dns', '--print', 'system']] * 2, self.dns_checks())
         install = next(c for c in self.calls() if c[0] == 'install')
-        self.assertEqual(['--rootfs', '--name', 'work', '--dns', '192.0.2.1'], install[2:])
+        self.assertEqual(['--rootfs', '--name', 'work', '--replace-resolver', 'nameserver 192.0.2.1\n'], install[2:])
         self.assertIn('Linux is ready: work', output)
 
     @unittest.skipUnless(hasattr(os, 'openpty'), 'PTY required')
@@ -457,10 +463,10 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
     @unittest.skipUnless(hasattr(os, 'openpty'), 'PTY required')
     def test_advanced_invalid_dns_retains_other_answers(self):
         output = self.questions(b'alpine\nwork\nxfce\nsoftware\nkeep\nkeep\nbasic\ny\n\nboth\n\ninvalid\nkeep\npreserve\ny\n')
-        self.assertEqual([['dns', '--check', value] for value in ('invalid', 'preserve')], self.dns_checks())
+        self.assertEqual([], self.dns_checks())
         self.assertEqual(1, output.count('Distribution ['))
         install = next(c for c in self.calls() if c[0] == 'install')
-        self.assertEqual(['--rootfs', '--name', 'work', '--dns', 'preserve'], install[2:])
+        self.assertEqual(['--rootfs', '--name', 'work'], install[2:])
 
     @unittest.skipUnless(hasattr(os, 'openpty'), 'PTY required')
     def test_package_failure_can_change_dns_without_reinstalling_or_repeating_answers(self):
@@ -470,7 +476,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         self.assertIn('Linux is ready: work', output)
         self.assertEqual(1, output.count('Distribution ['))
         self.assertEqual(1, sum(c[0] == 'install' for c in self.calls()))
-        self.assertIn(['dns', 'work', '192.0.2.1', '--replace'], self.calls())
+        self.assertIn(['resolver', 'work', 'nameserver 192.0.2.1\n', '--replace'], self.calls())
         setups = [c for c in self.calls() if c[0] == 'login' and '-s' in c and c[-8] == 'xfce']
         self.assertEqual(2, len(setups))
         self.assertEqual(setups[0], setups[1])
@@ -479,8 +485,8 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
     def test_package_retry_can_switch_to_current_network(self):
         output = self.questions(b'alpine\nwork\nnone\nkeep\nkeep\nkeep\nkeep\ny\n\nboth\n\n192.0.2.1\nkeep\ny\ndns\nauto\n',
                                 TEST_SETUP_FAILURES='1')
-        self.assertEqual([['dns', '--check', p] for p in ('192.0.2.1', 'system')], self.dns_checks())
-        self.assertIn(['dns', 'work', 'system', '--replace'], self.calls())
+        self.assertEqual([['dns', '--print', 'system']], self.dns_checks())
+        self.assertIn(['resolver', 'work', 'nameserver 192.0.2.53\n', '--replace'], self.calls())
         self.assertEqual(1, sum(c[0] == 'install' for c in self.calls()))
         self.assertIn('Linux is ready: work', output)
 
@@ -589,8 +595,8 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["--probe"], self.calls()[0])
         install = next(c for c in self.calls() if c[0] == 'install')
-        self.assertEqual(['--rootfs', '--name', 'work', '--dns', 'system'], install[2:])
-        self.assertIn(["dns", "work", "system", "--replace"], self.calls())
+        self.assertEqual(['--rootfs', '--name', 'work', '--replace-resolver', 'nameserver 192.0.2.53\n'], install[2:])
+        self.assertFalse(any(c[0] in ('dns', 'resolver') for c in self.calls()))
         self.assertEqual(["login", "work", "--user", "root", "--env", "DEBIAN_FRONTEND=noninteractive",
                           "--env", "SYSTEMD_IN_CHROOT=1", "--env", "LC_ALL=C",
                           "--", "/bin/sh", "-s", "--", "apps", "both", "keep", "UTC", "", "basic", "keep", ""], self.system_setup_call())
@@ -1812,8 +1818,8 @@ packages ninja meson pkgconf
         self.assertTrue(all(Path(c[2]).parent == self.directory / 'downloads' for c in downloads))
         installs = [c for c in calls if c[0] == 'install']
         self.assertIn('python@sha256:', installs[0][1])
-        self.assertEqual(['--name', 'unpack', '--dns', 'system'], installs[0][2:])
-        self.assertEqual(['--oci', '--name', 'steamos', '--dns', 'system'], installs[1][2:])
+        self.assertEqual(['--name', 'unpack', '--replace-resolver', 'nameserver 192.0.2.53\n'], installs[0][2:])
+        self.assertEqual(['--oci', '--name', 'steamos', '--replace-resolver', 'nameserver 192.0.2.53\n'], installs[1][2:])
         reader = Path(str(self.payload) + '.reader').read_text()
         self.assertIn("'User': 'steamos'", reader)
         self.assertIn("parts['rootfs-A']", reader)
@@ -2093,13 +2099,12 @@ packages ninja meson pkgconf
         self.assertFalse(list(self.directory.glob('magicdesk-import-*')))
 
     def test_post_import_failures_clean_converter_and_offer_resume(self):
-        for distro, failure in (('steamos', 'dns'), ('armtix', 'validate')):
+        for distro, failure in (('steamos', 'validate'), ('armtix', 'validate')):
             with self.subTest(distro=distro):
                 self.log.unlink(missing_ok=True)
                 result = self.run_script('--yes', '--distro', distro, TEST_FAIL=failure)
                 self.assertEqual(23, result.returncode, result.stderr)
                 self.assertIn(f'--name {distro} --resume', result.stderr)
-                self.assertEqual(failure == 'dns', f'shroot dns {distro} system --replace' in result.stderr)
                 if distro == 'steamos':
                     self.assertEqual([['remove', 'unpack'], ['prune']], self.calls()[-2:])
                 else:
@@ -2107,24 +2112,23 @@ packages ninja meson pkgconf
                 self.assertFalse(list(self.directory.glob('magicdesk-import-*')))
 
     def test_steamos_existing_name_is_rejected_before_fetching(self):
-        result = self.run_script('--yes', '--distro', 'steamos', TEST_ENVIRONMENTS='steamos\tsource\t/store')
+        result = self.run_script('--yes', '--distro', 'steamos', TEST_ENVIRONMENTS='steamos')
         self.assertNotEqual(0, result.returncode)
         self.assertIn('already exists', result.stderr)
-        self.assertEqual([['--probe'], ['list']], self.calls())
+        self.assertEqual([['--probe'], ['list'], ['resolve', 'steamos']], self.calls())
 
     def test_first_rootfs_install_in_an_explicit_library(self):
         result = self.run_script('--yes', '--distro', 'alpine', TEST_DISTRO='alpine',
-                                 MAGICDESK_GUEST_HOME=str(self.directory / 'new-library'),
-                                 TEST_FAIL='list')
+                                 SHROOT_LIBRARY=str(self.directory / 'new-library'))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNotIn(['list'], self.calls())
+        self.assertIn(['list'], self.calls())
         self.assertTrue(any(c[0] == 'install' and '--rootfs' in c for c in self.calls()))
 
     def test_existing_explicit_library_list_error_precedes_download(self):
         root = self.directory / 'library'
         root.mkdir()
         result = self.run_script('--yes', '--distro', 'alpine', TEST_FAIL='list',
-                                 MAGICDESK_GUEST_HOME=str(root))
+                                 SHROOT_LIBRARY=str(root))
         self.assertNotEqual(0, result.returncode)
         self.assertEqual([['--probe'], ['list']], self.calls())
 
@@ -2470,7 +2474,7 @@ packages ninja meson pkgconf
                     self.log.unlink(missing_ok=True)
                     result = self.run_script("--yes", "--distro", distro, "--gui", gui)
                     self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertEqual(["install", source, "--name", distro, "--dns", "system"], self.calls()[1])
+                    self.assertEqual(["install", source, "--name", distro, '--replace-resolver', 'nameserver 192.0.2.53\n'], self.calls()[1])
                     self.assertEqual(gui, self.system_setup_call()[-8])
                     self.assertEqual(0, subprocess.run(["sh", "-n", str(self.payload)]).returncode)
 
@@ -2493,12 +2497,12 @@ packages ninja meson pkgconf
                 self.assertEqual(1, len(downloads))
                 self.assertTrue(downloads[0][1].startswith('https://'))
                 install = next(c for c in calls if '--rootfs' in c)
-                self.assertEqual(['--rootfs', '--name', distro, '--dns', 'system'], install[2:])
+                self.assertEqual(['--rootfs', '--name', distro, '--replace-resolver', 'nameserver 192.0.2.53\n'], install[2:])
                 self.assertEqual(gui, next(c for c in calls if '-s' in c)[-8])
                 self.assertEqual(0, subprocess.run(['sh', '-n', str(self.payload)]).returncode)
                 self.assertEqual(self.directory / gui / distro / Path(downloads[0][1]).name, Path(install[1]))
                 self.assertEqual([install], [c for c in calls if c[0] == 'install'])
-                self.assertEqual(install[1].endswith('.xz'), ['image', 'rootfs-formats'] in calls)
+                self.assertEqual(install[1].endswith('.xz'), ['rootfs-formats'] in calls)
                 self.assertFalse(list(self.directory.glob('magicdesk-import-*')))
 
     def test_nixos_pinned_rootfs_uses_declarative_setup_once(self):
@@ -2814,7 +2818,7 @@ write_settings() { echo "$gpu" > "$settings"; }
                                          TEST_FORMATS_STATUS='1' if distro == 'void' else '0')
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn('Update MagicDesk', result.stderr)
-                self.assertEqual([['--probe'], ['list'], ['image', 'rootfs-formats']], self.calls())
+                self.assertEqual([['--probe'], ['list'], ['resolve', distro], ['rootfs-formats']], self.calls())
 
     def test_rootfs_download_failure_never_imports_or_starts_converter(self):
         for distro in ('debian', 'arch', 'opensuse'):
@@ -2824,7 +2828,7 @@ write_settings() { echo "$gpu" > "$settings"; }
                 self.assertEqual(23, result.returncode)
                 self.assertIn('test download/checksum failure', result.stderr)
                 self.assertNotIn('Linux is ready', result.stdout)
-                expected = ['--probe', 'list'] + (['image'] if distro == 'opensuse' else []) + ['download']
+                expected = ['--probe', 'list', 'resolve'] + (['rootfs-formats'] if distro == 'opensuse' else []) + ['download']
                 self.assertEqual(expected, [c[0] for c in self.calls()])
 
     def test_rootfs_cache_with_wrong_digest_is_not_imported(self):
@@ -2871,7 +2875,7 @@ write_settings() { echo "$gpu" > "$settings"; }
                 source = 'example/' + distro + ':custom'
                 result = self.run_script('--yes', '--distro', distro, '--image', source)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(['install', source, '--name', distro, '--dns', 'system'], self.calls()[1])
+                self.assertEqual(['install', source, '--name', distro, '--replace-resolver', 'nameserver 192.0.2.53\n'], self.calls()[1])
                 self.assertFalse(any(c[0] == 'download' for c in self.calls()))
 
     def test_resume_normalizes_distribution_ids_without_downloading(self):
@@ -3028,8 +3032,8 @@ write_settings() { echo "$gpu" > "$settings"; }
         result = self.run_script("--yes", "--dns", "192.0.2.1,192.0.2.2")
         self.assertEqual(0, result.returncode, result.stderr)
         install = next(c for c in self.calls() if c[0] == 'install')
-        self.assertEqual(["--dns", "192.0.2.1,192.0.2.2"], install[-2:])
-        self.assertIn(["dns", "debian", "192.0.2.1,192.0.2.2", "--replace"], self.calls())
+        self.assertEqual(['--replace-resolver', 'nameserver 192.0.2.1\nnameserver 192.0.2.2\n'], install[-2:])
+        self.assertFalse(any(c[0] in ('dns', 'resolver') for c in self.calls()))
         self.log.unlink()
         result = self.run_script("--yes", "--name", "work", "--resume", "--dns", "192.0.2.1")
         self.assertNotEqual(0, result.returncode)
@@ -3039,7 +3043,7 @@ write_settings() { echo "$gpu" > "$settings"; }
         self.assertNotIn("dns", [a[0] for a in self.calls()])
 
     def test_failure_is_not_reported_as_success_or_followed_by_more_work(self):
-        for stage, count in [("--probe", 1), ("download", 3), ("install", 4), ("dns", 5), ("validate", 6), ("setup", 7)]:
+        for stage, count in [("--probe", 1), ("list", 2), ("download", 4), ("install", 5), ("validate", 6), ("setup", 7)]:
             with self.subTest(stage=stage):
                 self.log.unlink(missing_ok=True)
                 self.payload.unlink(missing_ok=True)
@@ -3616,7 +3620,7 @@ write_settings() { echo "$gpu" > "$settings"; }
     def test_questions_use_saved_script_stdin(self):
         output = self.questions(b"debian\ninteractive\nxfce\nkeep\nkeep\nkeep\nbasic\nn\ny\n")
         install = next(c for c in self.calls() if c[0] == 'install')
-        self.assertEqual(['--rootfs', '--name', 'interactive', '--dns', 'system'], install[2:])
+        self.assertEqual(['--rootfs', '--name', 'interactive', '--replace-resolver', 'nameserver 192.0.2.53\n'], install[2:])
         setup = next(c for c in self.calls() if c[0] == 'login' and '-s' in c)
         self.assertEqual("xfce", setup[-8])
         self.assertNotIn('Linux libc:', output)
@@ -3627,7 +3631,7 @@ write_settings() { echo "$gpu" > "$settings"; }
         output = self.questions(b"ubuntu\ninteractive\napps\nsoftware\nfr_FR.UTF-8\nEurope/Paris\ncjk\ny\n"
                             b"developer\nwayland\ngit gdb\n192.0.2.1\nclean\ny\n")
         install = next(c for c in self.calls() if c[0] == 'install')
-        self.assertEqual(['--rootfs', '--name', 'interactive', '--dns', '192.0.2.1'], install[2:])
+        self.assertEqual(['--rootfs', '--name', 'interactive', '--replace-resolver', 'nameserver 192.0.2.1\n'], install[2:])
         self.assertEqual(["apps", "wayland", "fr_FR.UTF-8", "Europe/Paris", "developer", "cjk", "clean", "git gdb"],
                          self.system_setup_call()[-8:])
         self.assertIn("Guest account=developer | extra packages=git gdb", output)

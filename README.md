@@ -1,59 +1,59 @@
 # ShrootKit
 
-Install and configure an ARM64 Linux distribution with [Shroot](https://github.com/mekhontsev/shroot).
-Choose a distribution, a console-only system, individual applications or a desktop.
-The same installer runs in Termux, on ARM64 Linux, and in the User and Shell
-consoles of [MagicDesk](https://github.com/mekhontsev/magicdesk).
+ShrootKit is a collection of installation recipes for [Shroot](https://github.com/mekhontsev/shroot).
+Shroot runs the ARM64 Linux environment. ShrootKit selects the image, installs
+packages and can set up a desktop. For example, you can install a minimal
+Alpine shell or Debian with Xfce, then manage either with the same `shroot` CLI.
 
-## Install
+## Quick start
 
-Start in the **host console**, outside the guest. You need Shroot in that console
-and `curl` for HTTPS downloads. Standalone Shroot does not require the MagicDesk APK.
-An older MagicDesk console without `curl` can use the installer from its matching
-MagicDesk release tag instead.
+Start in the **host console** where you want the environment to live:
+
+- **Termux or ARM64 Linux:** install Shroot [in Termux](https://github.com/mekhontsev/shroot#install-in-termux) or [on Linux](https://github.com/mekhontsev/shroot#install-on-arm64-linux). The installer also uses `curl` for downloads.
+- **[MagicDesk](https://github.com/mekhontsev/magicdesk) 2.4.1 or newer:** open a **User** or **Shell** console. Each has its own Shroot library.
 
 ```sh
 curl -fL --proto '=https' -o ~/install_linux.sh https://github.com/mekhontsev/shrootkit/releases/latest/download/install_linux.sh &&
     sh ~/install_linux.sh
 ```
 
-Download the file rather than piping it into a shell: the installer reads your
-choices from the terminal. Run `sh ~/install_linux.sh --list` to see the
-distributions and graphical profiles offered by this version.
+The installer asks which distribution and packages to prepare. Download it
+before running it so it can read your answers from the terminal.
+Use `sh ~/install_linux.sh --list` to see which desktops each recipe offers.
 
-For a small Alpine installation without a desktop:
+## Example: Alpine
 
-```sh
-sh ~/install_linux.sh --yes --distro alpine --name work --gui none
-shroot login work
-```
-
-## Resume
-
-Use the same host console and library that installed the distribution.
-`shroot --print-library` shows the selected library.
+To skip the prompts, give the installer a name and a profile. This creates a
+console-only Alpine environment named `work` and opens a shell in it:
 
 ```sh
-sh ~/install_linux.sh --name work --resume
+sh ~/install_linux.sh --yes --distro alpine --name work --gui none &&
+    shroot login work
 ```
 
-Resume keeps the installed environment and does not download the image again.
-Recipe archives are checked against their SHA-256 before replacing cached files
-in `~/downloads` (override with `--downloads DIR`). Run `--help` for DNS,
-accounts, packages, GPU and desktop options. For Android display and audio setup,
-see [Linux in MagicDesk](https://github.com/mekhontsev/magicdesk/blob/develop/docs/shroot.md).
+Type `exit` to return to the host. To add Xfce to the same installation:
 
-## Releases and tests
+```sh
+sh ~/install_linux.sh --name work --resume --gui xfce
+```
 
-Recipe releases are independent of both Shroot and MagicDesk. Use the latest
-release for an interactive install, or replace `latest/download` in the URL
-with `download/v1.0.0` to pin that release. Run the recipe tests in a checkout:
+Use `--resume` without `--gui` to continue interrupted package setup without
+changing the chosen desktop. Run it from the same host and library; it does
+not download the base image again. `shroot --print-library` shows the library
+for the current console.
+
+For package, DNS, account and graphics options, run `sh ~/install_linux.sh --help`.
+For display and audio in MagicDesk, see [Linux in MagicDesk](https://github.com/mekhontsev/magicdesk/blob/develop/docs/shroot.md).
+
+## Testing recipes
+
+From a checkout, run:
 
 ```sh
 python3 -m unittest discover -s tests
 ```
 
-The tests exercise the installer and its emitted guest scripts without installing
-a distribution. MagicDesk maintains the Android end-to-end distribution matrix.
+The tests exercise the installer and the scripts it runs inside the guest,
+without installing a distribution.
 
 License: [GPL-3.0-only](LICENSE).

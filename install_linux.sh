@@ -3,8 +3,8 @@
 set -eu
 
 # Raise this floor only when recipes require newer APK behavior.
-MIN_MAGICDESK_VERSION_CODE=232
-MIN_MAGICDESK_VERSION_NAME=2.2.5
+MIN_MAGICDESK_VERSION_CODE=256
+MIN_MAGICDESK_VERSION_NAME=2.4.1
 readonly MIN_MAGICDESK_VERSION_CODE MIN_MAGICDESK_VERSION_NAME
 
 usage() {
@@ -8135,32 +8135,16 @@ download_verified() {
 
 import_helper() { shroot --library "$import_work/library" "$@"; }
 
-rootfs_formats() {
-    if [ "$installer_host" = magicdesk ]; then shroot image rootfs-formats
-    else shroot rootfs-formats; fi
-}
-
 install_image() (
     runner=$1; shift
-    if [ "$installer_host" = magicdesk ]; then set -- "$@" --dns "$dns"
-    elif [ "$dns" != preserve ]; then set -- "$@" --replace-resolver "$resolver_text"; fi
+    if [ "$dns" != preserve ]; then set -- "$@" --replace-resolver "$resolver_text"; fi
     "$runner" install "$@"
 )
 
 prepare_downloads() {
-    # An explicit library need not exist until its first install. An existing
-    # or inaccessible catalog must still pass native admission before download.
-    if [ "$installer_host" = standalone ]; then
-        shroot list >/dev/null
-        if shroot resolve "$name" >/dev/null 2>&1; then
-            fail "Environment $name already exists; use --resume to continue setup."
-        fi
-    elif [ -z "$library" ] || [ -e "$library" ] || [ -L "$library" ] ||
-        [ ! -x "$(dirname -- "$library")" ]; then
-        environments=$(shroot list)
-        if printf '%s\n' "$environments" | cut -f1 | grep -Fxq "$name"; then
-            fail "Environment $name already exists; use --resume to continue setup."
-        fi
+    shroot list >/dev/null
+    if shroot resolve "$name" >/dev/null 2>&1; then
+        fail "Environment $name already exists; use --resume to continue setup."
     fi
     downloads=${downloads:-${HOME:?}/downloads}
     mkdir -p "$downloads"
@@ -8183,7 +8167,7 @@ prepare_rootfs() {
     prepare_downloads
     case "$source" in
         *.xz)
-            rootfs_formats 2>/dev/null | grep -Fxq xz ||
+            shroot rootfs-formats 2>/dev/null | grep -Fxq xz ||
                 fail 'This rootfs requires XZ support. Update MagicDesk or your standalone Shroot before installing.' ;;
     esac
     if [ -n "$source_checksum" ]; then
@@ -8298,10 +8282,10 @@ default_fonts() {
     esac
 }
 prepare_dns() {
-    if [ "$installer_host" = magicdesk ]; then shroot dns --check "$dns"; return; fi
     case "$dns" in
         preserve) return 0 ;;
         system)
+            if [ "$installer_host" = magicdesk ]; then magicdesk linux dns --print system; return; fi
             file=/etc/resolv.conf
             if [ -n "${PREFIX:-}" ] && [ -r "$PREFIX/etc/resolv.conf" ]; then file=$PREFIX/etc/resolv.conf; fi
             awk '$1 == "nameserver" && NF >= 2 && ++n <= 3 {print "nameserver " $2}
@@ -8339,12 +8323,12 @@ prepare_dns() {
 check_dns() {
     while :; do
         [ "$dns" != auto ] || dns=system
-        if dns_error=$(prepare_dns 2>&1); then
-            resolver_text="$dns_error
+        if resolver_text=$(prepare_dns) && { [ "$dns" = preserve ] || [ -n "$resolver_text" ]; }; then
+            resolver_text="$resolver_text
 "
             return
         fi
-        printf '\nCannot prepare guest DNS.\n%s\n' "$dns_error" >&2
+        printf '\nCannot prepare guest DNS.\n' >&2
         printf '%s\n' \
             'Check the current connection, then choose auto to try again, or choose another DNS option.' \
             'No public DNS server will be selected automatically.' >&2
@@ -8511,10 +8495,8 @@ command -v shroot >/dev/null 2>&1 || fail 'This installer requires Shroot in the
 if [ -n "${MAGICDESK_GUEST_LIBRARIES:-}" ]; then
     installer_host=magicdesk
     require_magicdesk_version
-    library=${MAGICDESK_GUEST_HOME:-}
 else
     installer_host=standalone
-    library=$(shroot --print-library) || fail 'Cannot locate the standalone Shroot library.'
 fi
 initial_activation=no
 if [ "$resume" = yes ]; then
@@ -8664,7 +8646,8 @@ if [ "$resume" = no ]; then
 fi
 
 printf '\n%s %s ARM64 | %s | GUI=%s | graphics=%s\n' "$distro" "$version" "$name" "$gui" "$gpu"
-printf 'Library: %s | runtime: Shroot (%s)\n' "${library:-$HOME/linux}" "$installer_host"
+library=$(shroot --print-library) || fail 'Cannot locate the selected Shroot library.'
+printf 'Library: %s | runtime: Shroot (%s)\n' "$library" "$installer_host"
 printf 'Locale=%s | timezone=%s | fonts=%s | application entries=%s\n' "$locale_name" "$zone" "$fonts" "$protocol"
 printf 'Guest account=%s | extra packages=%s | package cache=%s\n' "${new_user:-unchanged}" "${extras:-none}" "$cache"
 if uses_build_jobs; then
@@ -8714,7 +8697,9 @@ trap finish 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-if [ "$installer_host" = magicdesk ]; then shroot --probe; else shroot --version; fi
+# Older standalone releases provide version reporting but not the runtime probe.
+runtime_help=$(shroot --help) || fail 'Cannot read Shroot CLI capabilities.'
+case " $runtime_help " in *' --probe '*) shroot --probe ;; *) shroot --version ;; esac
 if [ "$resume" = no ]; then
     case "$source_kind" in
         recovery) prepare_recovery ;;
@@ -8727,14 +8712,6 @@ if [ "$resume" = no ]; then
         oci) install_image shroot "$image" --name "$name" ;;
     esac
     import_committed=yes
-    if [ "$installer_host" = magicdesk ] && [ "$dns" != preserve ]; then
-        stage='applying selected DNS to the new environment'
-        shroot dns "$name" "$dns" --replace || {
-            dns_status=$?
-            printf 'Retry DNS first: shroot dns %s %s --replace\n' "$name" "$dns" >&2
-            exit "$dns_status"
-        }
-    fi
 fi
 if [ "$distro" = nixos ] && { [ "$resume" = no ] || [ "$initial_activation" = yes ]; }; then
     stage='activating the official NixOS image'
@@ -8803,8 +8780,7 @@ while :; do
                 ask_dns "$dns"
                 check_dns "$setup_status"
                 if [ "$dns" != preserve ]; then
-                    if [ "$installer_host" = magicdesk ]; then shroot dns "$name" "$dns" --replace
-                    else shroot resolver "$name" "$resolver_text" --replace; fi
+                    shroot resolver "$name" "$resolver_text" --replace
                 fi
                 break ;;
             cancel) exit "$setup_status" ;;
