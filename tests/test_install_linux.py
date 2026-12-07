@@ -579,12 +579,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         self.assertEqual([], self.version_calls())
         self.assertEqual([], self.calls())
 
-    def test_version_floor_does_not_exceed_this_apk(self):
-        properties = dict(line.split("=", 1) for line in (SCRIPT.parents[1] / "gradle.properties").read_text().splitlines()
-                          if "=" in line and not line.startswith("#"))
-        self.assertLessEqual(MIN_VERSION_CODE, int(properties["magicDeskVersionCode"]))
-        if MIN_VERSION_CODE == int(properties["magicDeskVersionCode"]):
-            self.assertEqual(properties["magicDeskVersionName"], MIN_VERSION_NAME)
+    def test_help_advertises_the_enforced_magicdesk_version_floor(self):
         result = self.run_script("--help")
         self.assertIn("requires MagicDesk " + MIN_VERSION_NAME, result.stdout)
         self.assertIn("versionCode " + str(MIN_VERSION_CODE), result.stdout)

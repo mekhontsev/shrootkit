@@ -1,0 +1,20 @@
+name: Recipe tests
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recipes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install fixture tools
+        run: sudo apt-get update && sudo apt-get install -y ccache libdrm-dev
+      - name: Verify installer and guest payloads
+        run: |
+          sh -n install_linux.sh
+          python3 -m unittest discover -s tests
