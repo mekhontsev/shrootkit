@@ -97,9 +97,6 @@ if args == ["rootfs-formats"]:
 if stage == "path":
     print(str(Path(os.environ["HOME"]) / "source-store"))
     sys.exit(0)
-if args[:2] == ["image", "exec"]:
-    args = args[1:]
-    stage = "exec"
 if Path(sys.argv[0]).name == "curl":
     import hashlib
     assert args[0] == "-q" and args[args.index("--proto")+1] == "=https"
@@ -116,6 +113,8 @@ if Path(sys.argv[0]).name == "curl":
     Path(args[args.index("--output")+1]).write_bytes(payload)
     print(os.environ.get("TEST_HTTP_STATUS", "200"), end="")
     sys.exit(int(os.environ.get("TEST_CURL_EXIT", "0")))
+if stage not in ("--probe", "list", "install", "login", "exec", "remove", "prune", "resolver"):
+    sys.exit("unexpected Shroot command: " + repr(args))
 if stage == "list":
     print(json.dumps([{"name": n} for n in os.environ.get("TEST_ENVIRONMENTS", "").splitlines()]))
 if stage in ("exec", "login"):
