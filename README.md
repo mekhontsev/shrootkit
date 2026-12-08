@@ -24,6 +24,8 @@ curl -fL --proto '=https' -o ~/shrootkit https://github.com/mekhontsev/shrootkit
 The installer asks which distribution and packages to prepare. Download it
 before running it so it can read your answers from the terminal.
 Use `sh ~/shrootkit --list` to see which desktops each recipe offers.
+A graphical front end can read the same list with `--list-json` and add
+`--events` to an installation for stage and result records.
 
 ## Example: Alpine
 

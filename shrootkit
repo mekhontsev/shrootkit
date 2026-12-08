@@ -45,6 +45,8 @@ defaults to automatic Turnip detection and a Wayland Plasma desktop.
   --resume      Continue in --name NAME; detect distribution, preserve GUI by default
                 NixOS retains its saved protocol and build jobs unless specified
   --list        Show available distribution/profile combinations
+  --list-json   Print the same combinations and their defaults as JSON
+  --events      Also print @@shrootkit stage and result records for a progress UI
   --print-system-setup  Print the guest setup script without running it
   --print-nixos-setup [RELEASE]  Print the NixOS setup script without running it
   --print-nixos-module  Print the generated NixOS module
@@ -90,14 +92,9 @@ gui_profiles() {
     esac
 }
 
-configurations() (
-    printf '%s\n' 'Distribution  Version     Source                                   GUI'
-    while IFS='|' read -r distro description; do
-        recipe_defaults
-        release=$version
-        [ "$distro" != ubuntu ] || release="$release LTS"
-        printf '%-13s %-11s %-41s %s\n' "$distro" "$release" "${description:-$source}" "$(gui_profiles "$distro" "$version")"
-    done <<'RECIPES'
+# One line per recipe: ID|description (empty uses the image source).
+recipe_catalog() {
+    cat <<'RECIPES'
 debian|Debian official slim rootfs
 ubuntu|Ubuntu Base official rootfs
 alpine|Alpine official minirootfs
@@ -112,8 +109,46 @@ armtix|Armtix official runit rootfs
 nixos|NixOS official LXC rootfs
 steamos|Valve Steam Frame recovery
 RECIPES
+}
+
+configurations() (
+    printf '%s\n' 'Distribution  Version     Source                                   GUI'
+    recipe_catalog | while IFS='|' read -r distro description; do
+        recipe_defaults
+        release=$version
+        [ "$distro" != ubuntu ] || release="$release LTS"
+        printf '%-13s %-11s %-41s %s\n' "$distro" "$release" "${description:-$source}" "$(gui_profiles "$distro" "$version")"
+    done
     printf '%s\n' 'GUI profiles include Android audio and gamepad client libraries.' \
         'GNOME devkit requires a Linux system bus.'
+)
+
+json_string() {
+    printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+}
+
+# Machine-readable form of configurations() for graphical front ends. Defaults are
+# those of a new installation; omitted options keep the installer's own defaults.
+configurations_json() (
+    printf '{"format":1,"distributions":['
+    separator=
+    recipe_catalog | while IFS='|' read -r distro description; do
+        recipe_defaults
+        default_gui=apps default_gpu=keep options=true
+        case "$distro" in nixos) default_gui=plasma ;; steamos) default_gui=plasma default_gpu=auto options=false ;; esac
+        printf '%s{"id":%s,"version":%s,"description":%s,"gui":[' "$separator" \
+            "$(json_string "$distro")" "$(json_string "$version")" "$(json_string "${description:-$source}")"
+        item_separator=
+        for profile in $(gui_profiles "$distro" "$version" | tr / ' '); do
+            printf '%s%s' "$item_separator" "$(json_string "$profile")"
+            item_separator=,
+        done
+        printf '],"defaultGui":%s,"defaultGpu":%s,"options":%s}' \
+            "$(json_string "$default_gui")" "$(json_string "$default_gpu")" "$options"
+        separator=,
+    done
+    printf '],"gpu":["keep","software","auto","turnip"],"fonts":["basic","cjk","keep"],'
+    printf '"stages":["probe","helper","checksum","download","convert","image","activate","validate","build-dependencies","build","packages","steam","complete"]}\n'
 )
 
 config_publication() {
@@ -8162,7 +8197,7 @@ prepare_import_helper() {
     import_work=$(mktemp -d "$work_parent/magicdesk-import-XXXXXX")
     mkdir "$import_work/exchange"
     # Validate the selected DNS policy before fetching the multi-GB recovery archive.
-    stage='preparing the temporary Python environment'
+    set_stage helper 'preparing the temporary Python environment'
     install_image import_helper 'python@sha256:fe368aeff9df1995b57f0aa9bbced949a2a98fb3e6dfd92568e5f6acea6220f7' --name unpack
 }
 
@@ -8174,7 +8209,7 @@ prepare_rootfs() {
                 fail 'This rootfs requires XZ support. Update MagicDesk or your standalone Shroot before installing.' ;;
     esac
     if [ -n "$source_checksum" ]; then
-        stage="reading the official $distro rootfs checksum"
+        set_stage checksum "reading the official $distro rootfs checksum"
         checksum_file="$downloads/${source##*/}.sha256"
         download_file "$source_checksum" "$checksum_file"
         source_sha=$(awk -v name="${source##*/}" '
@@ -8185,7 +8220,7 @@ prepare_rootfs() {
             END { if (count != 1) exit 1; print digest }
         ' "$checksum_file") || fail "Invalid official checksum for ${source##*/}."
     fi
-    stage="downloading the official $distro rootfs"
+    set_stage download "downloading the official $distro rootfs"
     download_verified "$source" "$source_sha"
     image="$downloads/${source##*/}"
 }
@@ -8193,24 +8228,30 @@ prepare_rootfs() {
 prepare_recovery() {
     prepare_downloads
     prepare_import_helper
-    stage='downloading the official SteamOS recovery image'
+    set_stage download 'downloading the official SteamOS recovery image'
     download_verified "$source" '3a4a077f1b1f40688ab3279affcb56776bd97c54db1573e7c65fc52a97106676'
-    stage='downloading pinned filesystem readers'
+    set_stage download 'downloading pinned filesystem readers'
     download_verified 'https://files.pythonhosted.org/packages/a8/24/717afae59efd76fb85d882af52eeea827207776dd8bfdcd24916a0de5288/dissect_btrfs-1.10-py3-none-any.whl' '22569fba43c1740aa998544998beee09b599ff95f45d4fe3e05a47fac689d938'
     download_verified 'https://files.pythonhosted.org/packages/37/1c/dc626b1b0e477546c8e80d8cb028442ef4602af276c405f7a5ccc85b0b5a/dissect_cstruct-4.7-py3-none-any.whl' '0427621ce67baa3106df2dc63a320d0a7f5c2da88ba3faf2ef5886a1a6b458fd'
     download_verified 'https://files.pythonhosted.org/packages/cd/09/926cbb3fed29f762e676fb6a8d62b68c6bf536f817892cd35e89145e30e7/dissect_util-3.24-cp310-abi3-musllinux_1_2_aarch64.whl' 'df4130e896201c44e6b3d8ec1c022b586915abaedd1552f9c1b878bd343ae696'
-    stage='installing the verified filesystem readers'
+    set_stage helper 'installing the verified filesystem readers'
     import_helper exec unpack --bind-ro "$downloads" /mnt -- /usr/local/bin/python3 -m pip install \
         --no-index --no-deps --only-binary=:all: --no-cache-dir --root-user-action=ignore \
         /mnt/dissect_btrfs-1.10-py3-none-any.whl /mnt/dissect_cstruct-4.7-py3-none-any.whl \
         /mnt/dissect_util-3.24-cp310-abi3-musllinux_1_2_aarch64.whl
-    stage='converting SteamOS to a local Linux image'
+    set_stage convert 'converting SteamOS to a local Linux image'
     recovery_reader | import_helper exec unpack --bind "$import_work/exchange" /mnt \
         --bind-ro "$downloads" /media -- /usr/local/bin/python3 - "/media/${source##*/}" /mnt
     image="$import_work/exchange/oci"
 }
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+# Progress records are opt-in, one per line, and never replace the readable output.
+set_stage() {
+    stage_id=$1
+    stage=$2
+    [ "$events" = no ] || printf '@@shrootkit stage %s\n' "$stage_id"
+}
 ask() {
     printf '%s [%s]: ' "$1" "$2"
     IFS= read -r answer || fail 'Input closed.'
@@ -8481,6 +8522,8 @@ cache=keep
 extras=
 yes=no
 resume=no
+events=no
+stage_id=
 dns=
 downloads=
 import_work=
@@ -8499,6 +8542,8 @@ while [ "$#" -gt 0 ]; do
             shift 2 ;;
         --yes) yes=yes; shift ;;
         --resume) resume=yes; shift ;;
+        --events) events=yes; shift ;;
+        --list-json) configurations_json; exit 0 ;;
         --list) configurations; exit 0 ;;
         --help|-h) usage; exit 0 ;;
         *) fail "Unknown argument: $1 (see --help)" ;;
@@ -8681,7 +8726,7 @@ if [ "$yes" = no ]; then
     case "$answer" in y|Y|yes|YES) ;; *) printf 'Cancelled.\n'; exit 0 ;; esac
 fi
 
-stage='checking Shroot'
+set_stage probe 'checking Shroot'
 ready=no
 import_committed=no
 finish() {
@@ -8711,6 +8756,15 @@ finish() {
             printf 'Inspect shroot list before retrying an interrupted installation.\n' >&2
         fi
     fi
+    if [ "$events" = yes ]; then
+        if [ "$status" -eq 0 ]; then
+            printf '@@shrootkit result ok\n'
+        else
+            retained=no
+            { [ "$import_committed" = no ] && [ "$ready" = no ]; } || retained=yes
+            printf '@@shrootkit result failed stage=%s status=%s retained=%s\n' "$stage_id" "$status" "$retained"
+        fi
+    fi
 }
 trap finish 0
 trap 'exit 129' HUP
@@ -8726,7 +8780,7 @@ if [ "$resume" = no ]; then
         recovery) prepare_recovery ;;
         rootfs) prepare_rootfs ;;
     esac
-    stage='installing the Linux image'
+    set_stage image 'installing the Linux image'
     case "$source_kind" in
         recovery) install_image shroot "$image" --oci --name "$name" ;;
         rootfs) install_image shroot "$image" --rootfs --name "$name" ;;
@@ -8735,10 +8789,10 @@ if [ "$resume" = no ]; then
     import_committed=yes
 fi
 if [ "$distro" = nixos ] && { [ "$resume" = no ] || [ "$initial_activation" = yes ]; }; then
-    stage='activating the official NixOS image'
+    set_stage activate 'activating the official NixOS image'
     nixos_bootstrap
 fi
-stage='validating the selected environment'
+set_stage validate 'validating the selected environment'
 admin_exec "$name" -- /bin/sh -c '
     set -eu
     . /etc/os-release
@@ -8768,15 +8822,15 @@ setup_build() {
     unset setup_phase
     build_recipe=$("$build_payload" | sha256sum)
     build_recipe=${build_recipe%% *}
-    stage="installing build dependencies for $build_label"
+    set_stage build-dependencies "installing build dependencies for $build_label"
     setup_phase=dependencies
     "$build_payload" | setup_exec "$@" "$build_recipe"
     setup_phase=build
-    stage="preparing the $build_label"
+    set_stage build "preparing the $build_label"
     "$build_payload" | setup_exec "$@" "$build_recipe"
     unset setup_phase
 }
-stage='installing packages and guest settings'
+set_stage packages 'installing packages and guest settings'
 install_guest_settings() {
     if [ "$distro" = nixos ]; then
         nixos_setup "$version" | setup_exec "$gui" "$protocol" "$locale_name" "$zone" "$new_user" "$fonts" "$cache" "$extras" "$gpu" "$jobs"
@@ -8811,7 +8865,7 @@ while :; do
 done
 
 if [ "$distro" = steamos ]; then
-    stage='preparing the supplied Steam client'
+    set_stage steam 'preparing the supplied Steam client'
     printf 'Preparing the supplied Steam client for the steamos account...\n'
     shroot exec "$name" -- /bin/sh -c '
         set -eu
@@ -8855,7 +8909,7 @@ if [ "$distro" != nixos ] && { [ "$gui" = weston ] || [ "$gui" = keep ]; }; then
     setup_build 'Weston compatibility' weston_setup "$jobs"
 fi
 
-stage=complete
+set_stage complete complete
 printf '\nLinux is ready: %s (%s %s)\n' "$name" "$distro" "$version"
 gui_notice
 printf '\nNext steps:\n'

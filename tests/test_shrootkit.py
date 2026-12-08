@@ -3052,6 +3052,52 @@ write_settings() { echo "$gpu" > "$settings"; }
                 if stage == "setup":
                     self.assertIn("--resume", result.stderr)
 
+    def test_json_listing_matches_the_readable_table(self):
+        result = self.run_script("--list-json", TEST_UID="10001")
+        self.assertEqual(0, result.returncode, result.stderr)
+        listing = json.loads(result.stdout)
+        self.assertEqual(1, listing["format"])
+        rows = [line.split() for line in self.run_script("--list").stdout.splitlines()[1:]
+                if line and not line.startswith(("GUI ", "GNOME "))]
+        self.assertEqual([row[0] for row in rows], [d["id"] for d in listing["distributions"]])
+        for row, distribution in zip(rows, listing["distributions"]):
+            with self.subTest(distro=distribution["id"]):
+                self.assertEqual(row[1], distribution["version"])
+                self.assertEqual(row[-1].split("/"), distribution["gui"])
+                self.assertIn(distribution["defaultGui"], distribution["gui"])
+                self.assertIn(distribution["defaultGpu"], listing["gpu"])
+        # Every stage the installer can report is declared, and nothing else.
+        declared = set(re.findall(r"^\s*set_stage ([a-z-]+) ", SCRIPT.read_text(), re.M))
+        self.assertEqual(declared, set(listing["stages"]))
+        self.assertEqual([], self.calls())
+
+    def test_events_report_stages_and_one_result_without_changing_readable_output(self):
+        plain = self.run_script("--yes")
+        self.assertEqual(0, plain.returncode, plain.stderr)
+        self.log.unlink(missing_ok=True)
+        self.payload.unlink(missing_ok=True)
+        result = self.run_script("--yes", "--events", "--downloads", str(self.directory / "events"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        records = [line for line in result.stdout.splitlines() if line.startswith("@@shrootkit ")]
+        stages = [line.split()[2] for line in records if line.split()[1] == "stage"]
+        self.assertEqual("probe", stages[0])
+        self.assertEqual("complete", stages[-1])
+        self.assertEqual(["@@shrootkit result ok"], [r for r in records if " result " in r])
+        self.assertEqual(records[-1], "@@shrootkit result ok")
+        readable = [line for line in result.stdout.splitlines() if not line.startswith("@@shrootkit ")]
+        self.assertIn("Linux is ready", "\n".join(readable))
+        self.assertNotIn("@@shrootkit", plain.stdout)
+        for stage, retained in [("download", "no"), ("setup", "yes")]:
+            with self.subTest(stage=stage):
+                self.log.unlink(missing_ok=True)
+                self.payload.unlink(missing_ok=True)
+                failed = self.run_script("--yes", "--events", "--downloads", str(self.directory / stage),
+                                         TEST_FAIL=stage)
+                self.assertEqual(23, failed.returncode)
+                results = [line for line in failed.stdout.splitlines() if line.startswith("@@shrootkit result")]
+                self.assertEqual(1, len(results), failed.stdout)
+                self.assertRegex(results[0], r"^@@shrootkit result failed stage=[a-z-]+ status=23 retained=" + retained + "$")
+
     def test_failed_resume_never_installs_over_an_existing_environment(self):
         result = self.run_script("--yes", "--resume", "--name", "work", TEST_FAIL="validate")
         self.assertNotEqual(0, result.returncode)
