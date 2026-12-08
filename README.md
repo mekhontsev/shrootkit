@@ -13,18 +13,18 @@ An older MagicDesk console without `curl` can use the installer from its matchin
 MagicDesk release tag instead.
 
 ```sh
-curl -fL --proto '=https' -o ~/install_linux.sh https://github.com/mekhontsev/shrootkit/releases/latest/download/install_linux.sh &&
-    sh ~/install_linux.sh
+curl -fL --proto '=https' -o ~/shrootkit https://github.com/mekhontsev/shrootkit/releases/latest/download/shrootkit &&
+    sh ~/shrootkit
 ```
 
 Download the file rather than piping it into a shell: the installer reads your
-choices from the terminal. Run `sh ~/install_linux.sh --list` to see the
+choices from the terminal. Run `sh ~/shrootkit --list` to see the
 distributions and graphical profiles offered by this version.
 
 For a small Alpine installation without a desktop:
 
 ```sh
-sh ~/install_linux.sh --yes --distro alpine --name work --gui none
+sh ~/shrootkit --yes --distro alpine --name work --gui none
 shroot login work
 ```
 
@@ -34,7 +34,7 @@ Use the same host console and library that installed the distribution.
 `shroot --print-library` shows the selected library.
 
 ```sh
-sh ~/install_linux.sh --name work --resume
+sh ~/shrootkit --name work --resume
 ```
 
 Resume keeps the installed environment and does not download the image again.
