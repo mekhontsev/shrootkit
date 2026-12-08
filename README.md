@@ -49,6 +49,21 @@ for the current console.
 For package, DNS, account and graphics options, run `sh ~/shrootkit --help`.
 For display and audio in MagicDesk, see [Linux in MagicDesk](https://github.com/mekhontsev/magicdesk/blob/develop/docs/shroot.md).
 
+## Boot system services
+
+A normal `shroot login` starts a shell, not the distribution's services.
+To boot an idle environment that has systemd, OpenRC or runit installed,
+open a terminal on the host (including Termux):
+
+```sh
+shroot login work --user 0:0 --network routed
+```
+
+Then run `exec shrootkit-init` **inside Linux**. This uses guest root, not
+Android root, and does not require MagicDesk. Shut down from inside the guest
+with its init system's shutdown command. Use `--resume` in the host console to
+update the helper in an existing installation.
+
 ## Testing recipes
 
 From a checkout, run:

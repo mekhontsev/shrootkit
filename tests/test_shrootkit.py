@@ -637,7 +637,28 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         for persistent in ('/var', '/etc/runlevels', '/etc/rancher', '/var/lib/rancher'):
             self.assertNotIn('tmpfs ' + persistent + '\n', helper)
         subprocess.run(['sh', '-n'], input=helper, text=True, check=True)
-        self.assertLess(setup.index('\ninstall_init_session\n'), setup.index('\ngui_services=no'))
+        self.assertLess(setup.index('\ninstall_init_session /usr/local/bin\n'), setup.index('\ngui_services=no'))
+
+    def test_init_install_and_resume_keep_one_executable_for_both_names(self):
+        setup = self.run_script('--print-system-setup').stdout
+        helper = self.run_script('--print-init-session').stdout
+        installer = setup[setup.index('install_init_session() ('):setup.index('install_desktop_session()')]
+        command = self.config_publisher(setup) + installer + '\ninstall_init_session "$1"'
+        for existing in (False, True):
+            dest = self.directory / ('upgrade' if existing else 'fresh')
+            legacy = dest / 'magicdesk-init'
+            current = dest / 'shrootkit-init'
+            if existing:
+                dest.mkdir()
+                legacy.write_text('old helper')
+            for _ in range(2):
+                subprocess.run(['sh', '-eu', '-c', command, 'install', str(dest)], check=True, timeout=5)
+                self.assertEqual(helper, current.read_text())
+                self.assertEqual('shrootkit-init', os.readlink(legacy))
+                self.assertTrue(os.access(current, os.X_OK))
+                for path in (current, legacy):
+                    help_text = subprocess.check_output(['sh', str(path), '--help'], text=True)
+                    self.assertIn('shrootkit-init --session UID:GID', help_text)
 
     def test_init_session_selects_installed_init_without_sysv_alias(self):
         helper = self.run_script('--print-init-session').stdout
@@ -693,7 +714,8 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         self.assertIn(':/nix/var/nix/profiles/system/sw/bin', prepare)
         self.assertNotIn('nixos-rebuild', helper)
         module = self.run_script('--print-nixos-module').stdout
-        self.assertIn('${./magicdesk-files/magicdesk-init}', module)
+        self.assertIn('${./magicdesk-files/shrootkit-init}', module)
+        self.assertIn('ln -s shrootkit-init $out/bin/magicdesk-init', module)
         self.assertIn('[ init bashInteractive', module)
         self.assertIn(helper, self.run_script('--print-nixos-setup').stdout)
 
