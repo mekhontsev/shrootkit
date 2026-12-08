@@ -59,10 +59,9 @@ open a terminal on the host (including Termux):
 shroot login work --user 0:0 --network routed
 ```
 
-Then run `exec shrootkit-init` **inside Linux**. This uses guest root, not
-Android root, and does not require MagicDesk. Shut down from inside the guest
-with its init system's shutdown command. Use `--resume` in the host console to
-update the helper in an existing installation.
+Run `exec shrootkit-init` **inside Linux** as guest root, not Android root.
+Shut down from inside the guest with its init system's shutdown command.
+Use `--resume` in the host console to update the helper in an existing installation.
 
 ## Testing recipes
 
