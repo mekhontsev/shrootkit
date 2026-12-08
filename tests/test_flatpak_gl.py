@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'install_linux.sh'
+SCRIPT = Path(__file__).resolve().parents[1] / 'shrootkit'
 
 
 class FlatpakGLTest(unittest.TestCase):
