@@ -12,7 +12,7 @@ import unittest
 @unittest.skipUnless(shutil.which('cc') and shutil.which('readelf'), 'C compiler/readelf required')
 class MesaProbeTest(unittest.TestCase):
     def setUp(self):
-        script = Path(__file__).resolve().parents[1] / 'install_linux.sh'
+        script = Path(__file__).resolve().parents[1] / 'shrootkit'
         setup = subprocess.check_output(['sh', str(script), '--print-graphics-setup'], text=True)
         source = setup.split('cat > "$work/flatpak-gl-probe.c" <<\'PROBE\'\n', 1)[1].split('\nPROBE\n', 1)[0]
         temporary = tempfile.TemporaryDirectory()

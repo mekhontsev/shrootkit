@@ -17,13 +17,13 @@ The probe runs before any image download. Resume uses the existing environment.
 The default locale and time zone come from the host; use `keep` to retain the guest settings.
 
 ```sh
-curl -fL --proto '=https' -o ~/install_linux.sh https://github.com/mekhontsev/shrootkit/releases/latest/download/install_linux.sh &&
-    sh ~/install_linux.sh
+curl -fL --proto '=https' -o ~/shrootkit https://github.com/mekhontsev/shrootkit/releases/latest/download/shrootkit &&
+    sh ~/shrootkit
 ```
 
 The installer asks which distribution and packages to prepare. Download it
 before running it so it can read your answers from the terminal.
-Use `sh ~/install_linux.sh --list` to see which desktops each recipe offers.
+Use `sh ~/shrootkit --list` to see which desktops each recipe offers.
 
 ## Example: Alpine
 
@@ -31,14 +31,14 @@ To skip the prompts, give the installer a name and a profile. This creates a
 console-only Alpine environment named `work` and opens a shell in it:
 
 ```sh
-sh ~/install_linux.sh --yes --distro alpine --name work --gui none &&
+sh ~/shrootkit --yes --distro alpine --name work --gui none &&
     shroot login work
 ```
 
 Type `exit` to return to the host. To add Xfce to the same installation:
 
 ```sh
-sh ~/install_linux.sh --name work --resume --gui xfce
+sh ~/shrootkit --name work --resume --gui xfce
 ```
 
 Use `--resume` without `--gui` to continue interrupted package setup without
@@ -46,7 +46,7 @@ changing the chosen desktop. Run it from the same host and library; it does
 not download the base image again. `shroot --print-library` shows the library
 for the current console.
 
-For package, DNS, account and graphics options, run `sh ~/install_linux.sh --help`.
+For package, DNS, account and graphics options, run `sh ~/shrootkit --help`.
 For display and audio in MagicDesk, see [Linux in MagicDesk](https://github.com/mekhontsev/magicdesk/blob/develop/docs/shroot.md).
 
 ## Testing recipes
