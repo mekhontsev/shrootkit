@@ -10,7 +10,7 @@ from unittest.mock import patch
 import zlib
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'install_linux.sh'
+SCRIPT = Path(__file__).resolve().parents[1] / 'shrootkit'
 
 
 class Node:

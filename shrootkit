@@ -9,7 +9,7 @@ readonly MIN_MAGICDESK_VERSION_CODE MIN_MAGICDESK_VERSION_NAME
 
 usage() {
     cat <<'HELP'
-Usage: sh install_linux.sh [--distro ID] [OPTIONS]
+Usage: sh shrootkit [--distro ID] [OPTIONS]
 
 Install an ARM64 Linux userspace in Shroot. Choose applications or a desktop
 independently of the distribution. Installation output stays in this console.
@@ -8704,7 +8704,7 @@ finish() {
             [ "$jobs" = keep ] || set -- "$@" --jobs "$jobs"
             [ -z "$new_user" ] || set -- "$@" --create-user "$new_user"
             for package in $extras; do set -- "$@" --package "$package"; done
-            printf 'Environment retained. Retry: sh ~/install_linux.sh %s\n' "$*" >&2
+            printf 'Environment retained. Retry: sh ~/shrootkit %s\n' "$*" >&2
         else
             printf 'Inspect shroot list before retrying an interrupted installation.\n' >&2
         fi
@@ -8905,5 +8905,5 @@ printf 'Folder attachment: shroot login %s --bind /sdcard/Download /mnt\n' "$nam
 printf 'Optional Android command access: shroot login %s --magicdesk\n' "$name"
 printf 'Backup (close its applications first): shroot backup %s /sdcard/Download/%s.tar.zst\n' "$name" "$name"
 if [ "$gpu" = turnip ]; then
-    printf 'Software fallback: sh install_linux.sh --name %s --resume --gpu software\n' "$name"
+    printf 'Software fallback: sh ~/shrootkit --name %s --resume --gpu software\n' "$name"
 fi

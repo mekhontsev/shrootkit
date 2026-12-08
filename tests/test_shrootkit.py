@@ -18,15 +18,15 @@ import time
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "install_linux.sh"
+SCRIPT = Path(__file__).resolve().parents[1] / "shrootkit"
 MIN_VERSION_CODE = int(re.search(r"^MIN_MAGICDESK_VERSION_CODE=(\d+)$", SCRIPT.read_text(), re.M).group(1))
 MIN_VERSION_NAME = re.search(r"^MIN_MAGICDESK_VERSION_NAME=([\d.]+)$", SCRIPT.read_text(), re.M).group(1)
 VERSION_QUERY = ["get_state", "--field", "data.app.versionCode"]
 
 
-class InstallLinuxTest(unittest.TestCase):
+class ShrootKitTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="magicdesk-install-")
+        self.temp = tempfile.TemporaryDirectory(prefix="shrootkit-")
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.log = self.directory / "calls.jsonl"
@@ -35,7 +35,7 @@ class InstallLinuxTest(unittest.TestCase):
         self.payload = self.directory / "guest.sh"
         # Substitute only the published payload digests: downloads and cache hits
         # still go through the real verifier with known fixture bytes.
-        self.script = self.directory / "install_linux.sh"
+        self.script = self.directory / "shrootkit"
         digest = hashlib.sha256(b"rootfs").hexdigest()
         self.script.write_text(re.sub(r"(source_sha=|download_verified [^\n]+ ')[a-f0-9]{64}",
                                       lambda m: m[1] + digest, SCRIPT.read_text()))
@@ -516,7 +516,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                 result = self.run_script('--yes', '--resume', '--name', 'work', *extra,
                                          TEST_DISTRO=distro, TEST_FAIL='setup')
                 self.assertEqual(23, result.returncode)
-                args = shlex.split(result.stderr.split('Retry: sh ~/install_linux.sh ')[1])
+                args = shlex.split(result.stderr.split('Retry: sh ~/shrootkit ')[1])
                 original = self.system_setup_call()
                 self.log.unlink()
                 result = self.run_script('--yes', *args, TEST_DISTRO=distro)
