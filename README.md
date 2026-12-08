@@ -10,7 +10,11 @@ Alpine shell or Debian with Xfce, then manage either with the same `shroot` CLI.
 Start in the **host console** where you want the environment to live:
 
 - **Termux or ARM64 Linux:** install Shroot [in Termux](https://github.com/mekhontsev/shroot#install-in-termux) or [on Linux](https://github.com/mekhontsev/shroot#install-on-arm64-linux). The installer also uses `curl` for downloads.
-- **[MagicDesk](https://github.com/mekhontsev/magicdesk) 2.4.1 or newer:** open a **User** or **Shell** console. Each has its own Shroot library.
+- **[MagicDesk](https://github.com/mekhontsev/magicdesk):** open a **User** or **Shell** console. Each has its own Shroot library.
+
+New installations need a Shroot CLI with `shroot --probe` (1.1.6 or newer).
+The probe runs before any image download. Resume uses the existing environment.
+The default locale and time zone come from the host; use `keep` to retain the guest settings.
 
 ```sh
 curl -fL --proto '=https' -o ~/install_linux.sh https://github.com/mekhontsev/shrootkit/releases/latest/download/install_linux.sh &&

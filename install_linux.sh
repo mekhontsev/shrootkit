@@ -2,11 +2,6 @@
 # Run from a saved file in the host console; stdin is used for questions.
 set -eu
 
-# Raise this floor only when recipes require newer APK behavior.
-MIN_MAGICDESK_VERSION_CODE=256
-MIN_MAGICDESK_VERSION_NAME=2.4.1
-readonly MIN_MAGICDESK_VERSION_CODE MIN_MAGICDESK_VERSION_NAME
-
 usage() {
     cat <<'HELP'
 Usage: sh install_linux.sh [--distro ID] [OPTIONS]
@@ -33,9 +28,9 @@ defaults to automatic Turnip detection and a Wayland Plasma desktop.
   --gpu software  Use the distribution's software renderer
   --gpu turnip  Build private Mesa/Zink/Turnip for a supported Adreno KGSL GPU
   --jobs N      Compiler jobs (Mesa/KWin/Weston and Nix), 1-8 (default: 4)
-  --locale L    system (Android locale; default for new installs), keep,
+  --locale L    system (host locale; default for new installs), keep,
                 or a UTF-8 locale such as en_US.UTF-8; resume defaults to keep
-  --timezone Z  IANA zone, system (Android zone; default for new installs), or keep
+  --timezone Z  IANA zone, system (host zone; default for new installs), or keep
   --create-user USER  Create an optional guest account, with a locked password
                 Select it later with login --user or the shortcut User field;
                 this does not change the image account or grant Android root
@@ -71,7 +66,7 @@ Void: set FORCE_IPV4=1 before this command if the network has no working IPv6.
 No Termux or Android root is required. Use trusted images: Shroot is not a
 security sandbox. The current shell/root identity is never changed.
 GUI profiles include PipeWire audio, SDL gamepad discovery and Wayland decorations.
-Graphical Shroot launches receive Android gamepads automatically; no host device binds.
+In MagicDesk, graphical launches receive Android gamepads automatically; no host device binds.
 GNOME devkit needs a working Linux system bus; this installer does not boot system services.
 SteamOS retains its supplied applications, fonts and system drivers. The default
 --gui plasma --gpu auto adds a nested desktop and a private graphics profile.
@@ -81,9 +76,8 @@ NixOS generates /etc/nixos/magicdesk.nix and selects a system generation with
 nixos-rebuild boot. Edit configuration.nix for your own settings; --resume
 retains it. Plasma is the default desktop. Packages use Nix attributes, for example --package ripgrep.
 Graphical sessions run independently; selecting a generation does not boot its system services.
+Recipe downloads require curl. New installations require a working shroot --probe.
 HELP
-    printf '\nRecipe downloads require curl. In a MagicDesk console, the installer requires MagicDesk %s or newer (versionCode %s).\n' \
-        "$MIN_MAGICDESK_VERSION_NAME" "$MIN_MAGICDESK_VERSION_CODE"
 }
 
 gui_profiles() {
@@ -8208,19 +8202,6 @@ prepare_recovery() {
 }
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-require_magicdesk_version() {
-    command -v magicdesk >/dev/null 2>&1 || fail 'magicdesk is unavailable. Open a MagicDesk User or Shell console first.'
-    installed_magicdesk_version_code=$(magicdesk get_state --field data.app.versionCode) || \
-        fail "Cannot determine MagicDesk version. Use MagicDesk $MIN_MAGICDESK_VERSION_NAME or newer and open a new User or Shell console."
-    case "$installed_magicdesk_version_code" in
-        ''|*[!0-9]*) fail 'Invalid MagicDesk versionCode; expected a non-negative Android version code.' ;;
-    esac
-    if [ "${#installed_magicdesk_version_code}" -gt 10 ] || [ "$installed_magicdesk_version_code" -gt 2147483647 ]; then
-        fail 'Invalid MagicDesk versionCode; expected a non-negative Android version code.'
-    fi
-    [ "$installed_magicdesk_version_code" -ge "$MIN_MAGICDESK_VERSION_CODE" ] || \
-        fail "This installer requires MagicDesk $MIN_MAGICDESK_VERSION_NAME or newer (versionCode $MIN_MAGICDESK_VERSION_CODE; installed $installed_magicdesk_version_code). Update MagicDesk, open a new User or Shell console and try again."
-}
 ask() {
     printf '%s [%s]: ' "$1" "$2"
     IFS= read -r answer || fail 'Input closed.'
@@ -8240,7 +8221,18 @@ matches_setting() {
 '*) return 1 ;; esac
     printf '%s\n' "$1" | LC_ALL=C grep -Eq "$2"
 }
-android_locale() (
+host_locale() (
+    if [ "$host_os" = linux ]; then
+        locale=${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}
+        case "$locale" in
+            *.UTF-8|*.UTF8|*.utf8|*.utf-8) base=${locale%.*}
+                if [ "$base" = C ] || matches_setting "$base" '^[a-z]{2,3}_[A-Z]{2}$'; then
+                    printf '%s.UTF-8\n' "$base"; exit 0
+                fi ;;
+        esac
+        printf 'Host locale has no unambiguous UTF-8 mapping; retaining the guest locale. Use --locale to override.\n' >&2
+        printf 'keep\n'; exit 0
+    fi
     # Read the active user's preference, not the app language or shell's LANG.
     locales=
     if command -v settings >/dev/null 2>&1; then
@@ -8262,6 +8254,23 @@ android_locale() (
         printf 'Android locale has no unambiguous Linux mapping; retaining the guest locale. Use --locale to override.\n' >&2
         printf 'keep\n'
     fi
+)
+host_timezone() (
+    if [ "$host_os" = android ]; then
+        z=$(getprop persist.sys.timezone 2>/dev/null) || exit 1
+    elif [ -n "${TZ:-}" ]; then
+        z=${TZ#:}
+    else
+        z=$(readlink -f /etc/localtime 2>/dev/null) || z=
+        case "$z" in */zoneinfo/*) ;; *)
+            [ -r /etc/timezone ] || exit 1
+            z=$(cat /etc/timezone) || exit 1 ;;
+        esac
+    fi
+    case "$z" in */zoneinfo/*) z=${z##*/zoneinfo/} ;; esac
+    case "$z" in ''|/*|*..*|*[!A-Za-z0-9_+/-]*) exit 1 ;; esac
+    if [ "$host_os" = linux ]; then [ -f "${TZDIR:-/usr/share/zoneinfo}/$z" ] || exit 1; fi
+    printf '%s\n' "$z"
 )
 ask_dns() {
     printf '\n%s\n' \
@@ -8492,11 +8501,15 @@ if [ "$resume" = yes ]; then
 fi
 
 command -v shroot >/dev/null 2>&1 || fail 'This installer requires Shroot in the host console. It does not install PRoot environments.'
-if [ -n "${MAGICDESK_GUEST_LIBRARIES:-}" ]; then
+if [ "${MAGICDESK_CONSOLE:-}" = 1 ]; then
     installer_host=magicdesk
-    require_magicdesk_version
 else
     installer_host=standalone
+fi
+host_os=linux
+if [ "$installer_host" = magicdesk ]; then host_os=android
+elif command -v getprop >/dev/null 2>&1; then
+    case "$(getprop ro.build.version.sdk 2>/dev/null)" in ''|*[!0-9]*) ;; *) host_os=android ;; esac
 fi
 initial_activation=no
 if [ "$resume" = yes ]; then
@@ -8514,8 +8527,7 @@ if [ "$resume" = yes ]; then
 fi
 default_zone=keep
 if [ "$resume" = no ] && [ -z "$zone" ]; then
-    default_zone=$(getprop persist.sys.timezone 2>/dev/null) || default_zone=
-    default_zone=${default_zone:-keep}
+    default_zone=$(host_timezone) || default_zone=keep
 fi
 if [ "$yes" = no ]; then
     [ -t 0 ] || fail 'Interactive input is unavailable. Save the script before running it, or use --yes.'
@@ -8558,9 +8570,9 @@ if [ "$yes" = no ]; then
     fi
     if [ -z "$locale_name" ]; then
         default_locale=system; [ "$resume" = no ] || default_locale=keep
-        ask 'Locale: system (Android), keep, or UTF-8 locale' "$default_locale"; locale_name=$answer
+        ask 'Locale: system (host), keep, or UTF-8 locale' "$default_locale"; locale_name=$answer
     fi
-    [ "$locale_name" != system ] || locale_name=$(android_locale)
+    [ "$locale_name" != system ] || locale_name=$(host_locale)
     if [ -z "$zone" ]; then ask 'Timezone: system, IANA zone, or keep' "$default_zone"; zone=$answer; fi
     if [ -z "$fonts" ]; then
         ask 'Fonts: basic/cjk/keep' "$(default_fonts)"; fonts=$answer
@@ -8595,7 +8607,7 @@ else gui=${gui:-apps}; fi
 gpu=${gpu:-keep}
 if [ "$resume" = yes ]; then locale_name=${locale_name:-keep}
 else locale_name=${locale_name:-system}; fi
-[ "$locale_name" != system ] || locale_name=$(android_locale)
+[ "$locale_name" != system ] || locale_name=$(host_locale)
 fonts=${fonts:-$(default_fonts)}
 zone=${zone:-$default_zone}
 dns=${dns:-system}
@@ -8609,9 +8621,7 @@ case "$locale_name" in
     *) matches_setting "$locale_name" '^[a-z]{2,3}_[A-Z]{2}\.UTF-8$' || fail 'Expected a UTF-8 locale such as en_US.UTF-8.' ;;
 esac
 if [ "$zone" = system ]; then
-    command -v getprop >/dev/null 2>&1 || fail 'Android timezone is unavailable; supply an IANA timezone.'
-    zone=$(getprop persist.sys.timezone)
-    [ -n "$zone" ] || fail 'Android timezone is empty; supply an IANA timezone.'
+    zone=$(host_timezone) || fail 'Host timezone is unavailable; supply an IANA timezone or use --timezone keep.'
 fi
 case "$zone" in ''|/*|*..*|*[!A-Za-z0-9_+/-]*) fail 'Invalid IANA timezone.' ;; esac
 if [ -n "$new_user" ]; then
@@ -8688,7 +8698,7 @@ finish() {
             [ -z "$new_user" ] || set -- "$@" --create-user "$new_user"
             for package in $extras; do set -- "$@" --package "$package"; done
             printf 'Environment retained. Retry: sh ~/install_linux.sh %s\n' "$*" >&2
-        else
+        elif [ "$stage" != 'checking Shroot' ]; then
             printf 'Inspect shroot list before retrying an interrupted installation.\n' >&2
         fi
     fi
@@ -8697,10 +8707,12 @@ trap finish 0
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# Older standalone releases provide version reporting but not the runtime probe.
-runtime_help=$(shroot --help) || fail 'Cannot read Shroot CLI capabilities.'
-case " $runtime_help " in *' --probe '*) shroot --probe ;; *) shroot --version ;; esac
 if [ "$resume" = no ]; then
+    shroot --probe || {
+        status=$?
+        printf 'New installations require a working shroot --probe in this console. If the command is unavailable, update Shroot.\n' >&2
+        exit "$status"
+    }
     case "$source_kind" in
         recovery) prepare_recovery ;;
         rootfs) prepare_rootfs ;;

@@ -19,9 +19,6 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "install_linux.sh"
-MIN_VERSION_CODE = int(re.search(r"^MIN_MAGICDESK_VERSION_CODE=(\d+)$", SCRIPT.read_text(), re.M).group(1))
-MIN_VERSION_NAME = re.search(r"^MIN_MAGICDESK_VERSION_NAME=([\d.]+)$", SCRIPT.read_text(), re.M).group(1)
-VERSION_QUERY = ["get_state", "--field", "data.app.versionCode"]
 
 
 class InstallLinuxTest(unittest.TestCase):
@@ -30,7 +27,6 @@ class InstallLinuxTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         self.log = self.directory / "calls.jsonl"
-        self.version_log = self.directory / "version.jsonl"
         self.dns_log = self.directory / "dns.jsonl"
         self.payload = self.directory / "guest.sh"
         # Substitute only the published payload digests: downloads and cache hits
@@ -56,22 +52,12 @@ if Path(sys.argv[0]).name == "settings":
     print(os.environ.get("TEST_ANDROID_LOCALES", "null"))
     sys.exit(int(os.environ.get("TEST_SETTINGS_STATUS", "0")))
 if Path(sys.argv[0]).name == "getprop":
-    values = {"persist.sys.locale": os.environ.get("TEST_ANDROID_LOCALE", ""),
+    values = {"ro.build.version.sdk": os.environ.get("TEST_ANDROID_SDK", "36"), "persist.sys.locale": os.environ.get("TEST_ANDROID_LOCALE", ""),
               "persist.sys.timezone": "UTC"}
     print(values[args[0]])
     sys.exit(int(os.environ.get("TEST_GETPROP_STATUS", "0")))
-if Path(sys.argv[0]).name == "magicdesk" and args and args[0] == "get_state":
-    with open(os.environ["TEST_VERSION_LOG"], "a") as log:
-        log.write(json.dumps(args) + "\n")
-    if args != ["get_state", "--field", "data.app.versionCode"]:
-        sys.exit(2)
-    print(os.environ["TEST_VERSION_CODE"])
-    sys.exit(int(os.environ.get("TEST_VERSION_STATUS", "0")))
 if args == ["--print-library"]:
     print(os.environ.get("SHROOT_LIBRARY") or str(Path(os.environ["HOME"]) / "native-library"))
-    sys.exit(0)
-if args == ["--help"]:
-    print("  --version | --probe | format" if os.environ.get("TEST_HAS_PROBE", os.environ.get("MAGICDESK_GUEST_LIBRARIES")) else "  --version | format")
     sys.exit(0)
 if Path(sys.argv[0]).name == "magicdesk" and args[:3] == ["linux", "dns", "--print"]:
     args = args[1:]
@@ -95,6 +81,8 @@ if Path(sys.argv[0]).name == "magicdesk" and args[:3] == ["linux", "dns", "--pri
             print("Invalid DNS server addresses", file=sys.stderr)
             sys.exit(1)
     sys.exit(0)
+if Path(sys.argv[0]).name == "magicdesk" or args in (["--version"], ["--help"]):
+    sys.exit("unexpected host dependency: " + repr(args))
 with open(os.environ["TEST_LOG"], "a") as log:
     event = ["download", args[-1], args[args.index("--output")+1]] if Path(sys.argv[0]).name == "curl" else args
     log.write(json.dumps(event) + "\n")
@@ -188,8 +176,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
             (self.directory / command).chmod(0o755)
         self.environment = dict(os.environ, HOME=str(self.directory), PATH=str(self.directory) + os.pathsep + os.environ["PATH"],
                                 TEST_LOG=str(self.log), TEST_PAYLOAD=str(self.payload), TMPDIR=str(self.directory),
-                                TEST_DNS_LOG=str(self.dns_log), MAGICDESK_GUEST_LIBRARIES="fixture", MAGICDESK_COMMAND_APK="fixture.apk",
-                                TEST_VERSION_LOG=str(self.version_log), TEST_VERSION_CODE=str(MIN_VERSION_CODE))
+                                TEST_DNS_LOG=str(self.dns_log), MAGICDESK_CONSOLE="1")
 
     def run_script(self, *args, **environment):
         # EVENT_WAIT: installer exit; timeout fails a stuck subprocess.
@@ -202,8 +189,8 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
     def system_setup_call(self):
         return next(c for c in self.calls() if c[0] == 'login' and '-s' in c)
 
-    def version_calls(self):
-        return [json.loads(line) for line in self.version_log.read_text().splitlines()] if self.version_log.exists() else []
+    def validation_args(self):
+        return next(c[-3:] for c in self.calls() if c[0] == 'login' and c[-3] == 'sh')
 
     def dns_checks(self):
         return [json.loads(line) for line in self.dns_log.read_text().splitlines()] if self.dns_log.exists() else []
@@ -212,7 +199,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         options = ('--yes', '--distro', 'opensuse', '--dns', '::1,192.0.2.1')
         for cached in (False, True):
             self.log.unlink(missing_ok=True)
-            result = self.run_script(*options, MAGICDESK_GUEST_LIBRARIES='')
+            result = self.run_script(*options, MAGICDESK_CONSOLE='')
             self.assertEqual(0, result.returncode, result.stderr)
             calls = self.calls()
             fetches = [c[1] for c in calls if c[0] == 'download']
@@ -221,7 +208,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
             self.assertIn(['rootfs-formats'], calls)
             install = next(c for c in calls if c[0] == 'install')
             self.assertEqual(['--replace-resolver', 'nameserver ::1\nnameserver 192.0.2.1\n'], install[-2:])
-            self.assertEqual([], self.version_calls())
+            self.assertEqual([], self.dns_checks())
             self.assertNotIn('--magicdesk', result.stdout)
 
     def test_standalone_bad_response_does_not_replace_cache(self):
@@ -232,7 +219,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         for fault in ({'TEST_ARCHIVE': 'wrong digest'}, {'TEST_HTTP_STATUS': '206'}, {'TEST_CURL_EXIT': '18'}):
             self.log.unlink(missing_ok=True)
             result = self.run_script('--yes', '--distro', 'alpine', '--dns', 'preserve',
-                                     MAGICDESK_GUEST_LIBRARIES='', **fault)
+                                     MAGICDESK_CONSOLE='', **fault)
             self.assertNotEqual(0, result.returncode)
             self.assertEqual(b'old', old.read_bytes())
             self.assertEqual([old], list(cache.iterdir()))
@@ -246,7 +233,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         for dns in ('system', 'preserve', '::ffff:192.0.2.1'):
             self.log.unlink(missing_ok=True)
             result = self.run_script('--yes', '--distro', 'fedora', '--dns', dns,
-                                     MAGICDESK_GUEST_LIBRARIES='', PREFIX=str(prefix))
+                                     MAGICDESK_CONSOLE='', PREFIX=str(prefix))
             self.assertEqual(0, result.returncode, result.stderr)
             install = next(c for c in self.calls() if c[0] == 'install')
             self.assertEqual(dns != 'preserve', '--replace-resolver' in install)
@@ -254,12 +241,12 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                 self.assertEqual('nameserver 192.0.2.9\n', install[-1])
         for dns in ('1.2.3.999', '::1:::2', '::1,', '::::', '1.1.1.1,::1,::1,::1'):
             self.log.unlink(missing_ok=True)
-            result = self.run_script('--yes', '--distro', 'alpine', '--dns', dns, MAGICDESK_GUEST_LIBRARIES='')
+            result = self.run_script('--yes', '--distro', 'alpine', '--dns', dns, MAGICDESK_CONSOLE='')
             self.assertNotEqual(0, result.returncode)
             self.assertEqual([], self.calls())
-        result = self.run_script('--yes', '--resume', '--name', 'debian', '--gui', 'none', MAGICDESK_GUEST_LIBRARIES='')
+        result = self.run_script('--yes', '--resume', '--name', 'debian', '--gui', 'none', MAGICDESK_CONSOLE='')
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertTrue(all(c[0] in ('--print-library', '--version', 'login') for c in self.calls()))
+        self.assertTrue(all(c[0] in ('--print-library', 'login') for c in self.calls()))
 
     def test_dns_failure_stops_unattended_install_before_any_image_work(self):
         for distro in ('alpine', 'steamos', 'void'):
@@ -529,66 +516,54 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertEqual(original, self.system_setup_call())
 
-    def test_minimum_and_newer_versions_are_accepted_with_one_query(self):
-        for version in (MIN_VERSION_CODE, MIN_VERSION_CODE + 1, 2147483647):
-            with self.subTest(version=version):
-                self.version_log.unlink(missing_ok=True)
-                result = self.run_script("--yes", TEST_VERSION_CODE=str(version))
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual([VERSION_QUERY], self.version_calls())
-
-    def test_old_versions_stop_before_questions_resume_or_recovery_work(self):
-        for args in ((), ("--yes",), ("--yes", "--resume", "--name", "existing"),
-                     ("--yes", "--distro", "steamos")):
+    def test_console_without_android_commands_can_install_and_resume(self):
+        # Unknown magicdesk commands fail in the fixture; only Android DNS needs it.
+        for args in (('--dns', 'preserve'), ('--dns', '192.0.2.8'), ('--resume', '--name', 'work')):
             with self.subTest(args=args):
-                self.version_log.unlink(missing_ok=True)
-                result = self.run_script(*args, TEST_VERSION_CODE=str(MIN_VERSION_CODE - 1))
-                self.assertEqual(1, result.returncode, result.stderr)
-                self.assertIn("requires MagicDesk " + MIN_VERSION_NAME, result.stderr)
-                self.assertIn("installed " + str(MIN_VERSION_CODE - 1), result.stderr)
-                self.assertIn("Update MagicDesk", result.stderr)
-                self.assertNotIn("Interactive input", result.stderr)
-                self.assertEqual([VERSION_QUERY], self.version_calls())
-                self.assertEqual([], self.calls())
-                self.assertFalse(self.payload.exists())
+                result = self.run_script('--yes', '--gui', 'none', *args)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([], self.dns_checks())
 
-    def test_unknown_or_failed_version_query_never_runs_shroot(self):
-        for version, status in (("", "0"), ("null", "0"), ("2.0.3", "0"), ("218-dev", "0"),
-                                ("218\n219", "0"), ("-1", "0"), ("+218", "0"),
-                                (" 218", "0"), ("9" * 100, "0"), ("2147483648", "0"),
-                                (str(MIN_VERSION_CODE), "1"), (str(MIN_VERSION_CODE), "3")):
-            with self.subTest(version=version, status=status):
-                result = self.run_script("--yes", TEST_VERSION_CODE=version, TEST_VERSION_STATUS=status)
-                self.assertEqual(1, result.returncode, result.stderr)
-                self.assertIn("MagicDesk version", result.stderr)
-                self.assertEqual([], self.calls())
-                self.assertFalse(self.payload.exists())
+    def test_linux_system_settings_use_host_locale_and_iana_zone(self):
+        zones = self.directory / 'zoneinfo'
+        (zones / 'Europe').mkdir(parents=True)
+        (zones / 'Europe/Paris').touch()
+        for locale, zone, expected in [('de_DE.utf8', ':Europe/Paris', 'de_DE.UTF-8'),
+                                       ('C.UTF-8', str(zones / 'Europe/Paris'), 'C.UTF-8'),
+                                       ('de_DE.ISO-8859-1', 'Europe/Paris', 'keep')]:
+            with self.subTest(locale=locale, zone=zone):
+                self.log.unlink(missing_ok=True)
+                result = self.run_script('--yes', '--dns', 'preserve', '--timezone', 'system',
+                                         MAGICDESK_CONSOLE='', TEST_ANDROID_SDK='', LC_ALL=locale,
+                                         LANG='fr_FR.UTF-8', TZ=zone, TZDIR=str(zones))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertIn(f'Locale={expected} | timezone=Europe/Paris', result.stdout)
+        result = self.run_script('--yes', '--timezone', 'system', MAGICDESK_CONSOLE='',
+                                 TEST_ANDROID_SDK='', TZ='EST5EDT,M3.2.0,M11.1.0', TZDIR=str(zones))
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('Host timezone is unavailable', result.stderr)
 
-    def test_missing_magicdesk_fails_but_offline_commands_still_work(self):
-        (self.directory / "magicdesk").unlink()
-        # Restrict PATH after the host shell (including launcher wrappers) starts.
-        # EVENT_WAIT: installer rejection; timeout fails a stuck subprocess.
-        result = subprocess.run(["sh", "-c", 'PATH=$1; script=$2; shift 2; . "$script"',
-                                 "installer-test", str(self.directory), str(SCRIPT), "--yes"],
-                                input="", text=True, capture_output=True, env=self.environment, timeout=15)
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("magicdesk is unavailable", result.stderr)
+    def test_termux_uses_android_settings_without_magicdesk_dns(self):
+        result = self.run_script('--yes', '--dns', 'preserve', MAGICDESK_CONSOLE='',
+                                 TEST_ANDROID_LOCALES='ja-JP', LANG='fr_FR.UTF-8', TZ='Europe/Paris')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('Locale=ja_JP.UTF-8 | timezone=UTC', result.stdout)
+        self.assertEqual([], self.dns_checks())
+
+    def test_offline_commands_do_not_require_shroot_or_magicdesk(self):
+        (self.directory / 'magicdesk').unlink()
+        (self.directory / 'shroot').unlink()
         for option in ("--help", "--list", "--print-mesa-patch", "--print-kwin-patch",
                        "--print-system-setup", "--print-nixos-setup", "--print-nixos-module",
                        "--print-graphics-setup", "--print-weston-setup",
                        "--print-recovery-reader", "--print-desktop-session", "--print-audio-session", "--print-steam-game",
                        "--print-init-session", "--print-init-prepare"):
             with self.subTest(option=option):
-                result = self.run_script(option, TEST_UID="10001", TEST_VERSION_STATUS="3")
+                result = self.run_script(option, TEST_UID="10001")
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertTrue(result.stdout)
-        self.assertEqual([], self.version_calls())
+        self.assertEqual([], self.dns_checks())
         self.assertEqual([], self.calls())
-
-    def test_help_advertises_the_enforced_magicdesk_version_floor(self):
-        result = self.run_script("--help")
-        self.assertIn("requires MagicDesk " + MIN_VERSION_NAME, result.stdout)
-        self.assertIn("versionCode " + str(MIN_VERSION_CODE), result.stdout)
 
     def test_apps_install_uses_existing_commands_and_keeps_guest_setup_on_stdin(self):
         result = self.run_script("--yes", "--name", "work")
@@ -626,7 +601,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         printed = self.run_script('--print-system-setup')
         self.assertEqual(0, printed.returncode, printed.stderr)
         self.assertEqual([], self.calls())
-        self.assertEqual([], self.version_calls())
+        self.assertEqual([], self.dns_checks())
         installed = self.run_script('--yes', '--gui', 'none')
         self.assertEqual(0, installed.returncode, installed.stderr)
         self.assertEqual(self.payload.read_text(), printed.stdout)
@@ -2361,8 +2336,8 @@ packages ninja meson pkgconf
     def test_resume_validates_without_reinstalling(self):
         result = self.run_script("--yes", "--name", "existing", "--resume")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["login", "--probe", "login", "login", "login", "login"], [args[0] for args in self.calls()])
-        self.assertEqual(["sh", "debian", "13"], self.calls()[2][-3:])
+        self.assertEqual(["login", "login", "login", "login", "login"], [args[0] for args in self.calls()])
+        self.assertEqual(["sh", "debian", "13"], self.validation_args())
         self.assertEqual(["keep", "keep", "keep", "keep", "", "keep", "keep", ""], self.system_setup_call()[-8:])
         self.assertTrue(Path(str(self.payload) + '.weston').is_file())
         hints = result.stdout.split("Next steps:\n", 1)[1]
@@ -2887,7 +2862,7 @@ write_settings() { echo "$gpu" > "$settings"; }
                 result = self.run_script('--yes', '--resume', '--name', 'existing', '--distro', recipe,
                                          TEST_DISTRO=os_id)
                 self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual(recipe, self.calls()[2][-2])
+                self.assertEqual(recipe, self.validation_args()[1])
                 self.assertFalse(any(c[0] in ('download', 'install') for c in self.calls()))
 
     def test_settings_are_literal_arguments_and_additional_packages_accumulate(self):
@@ -2962,18 +2937,18 @@ write_settings() { echo "$gpu" > "$settings"; }
     def test_interactive_locale_defaults_to_android_but_resume_preserves_guest(self):
         output = self.questions(b'debian\nwork\nnone\nkeep\n\nkeep\nkeep\nn\ny\n',
                                 TEST_ANDROID_LOCALES='de-DE')
-        self.assertIn('Locale: system (Android), keep, or UTF-8 locale [system]', output)
+        self.assertIn('Locale: system (host), keep, or UTF-8 locale [system]', output)
         self.assertEqual('de_DE.UTF-8', self.system_setup_call()[-6])
         self.log.unlink()
         output = self.questions(b'\n\n\nkeep\nkeep\nn\ny\n',
                                 args=('--resume', '--name', 'work'), TEST_ANDROID_LOCALES='ja-JP')
-        self.assertIn('Locale: system (Android), keep, or UTF-8 locale [keep]', output)
+        self.assertIn('Locale: system (host), keep, or UTF-8 locale [keep]', output)
         self.assertEqual('keep', self.system_setup_call()[-6])
 
     def test_resume_detects_distribution_but_rejects_mismatch(self):
         result = self.run_script("--yes", "--name", "work", "--resume", TEST_DISTRO="alpine")
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["sh", "alpine", "3.25"], self.calls()[2][-3:])
+        self.assertEqual(["sh", "alpine", "3.25"], self.validation_args())
         self.log.unlink()
         result = self.run_script("--yes", "--name", "work", "--resume", "--distro", "debian", TEST_DISTRO="alpine")
         self.assertNotEqual(0, result.returncode)
@@ -2994,7 +2969,7 @@ write_settings() { echo "$gpu" > "$settings"; }
                     self.assertEqual(['login'], [c[0] for c in self.calls()])
                 else:
                     self.assertEqual(0, result.returncode, result.stderr)
-                    self.assertEqual(['sh', distro, branch], self.calls()[2][-3:])
+                    self.assertEqual(['sh', distro, branch], self.validation_args())
                     self.assertFalse(any(c[0] in ('download', 'install', 'dns') for c in self.calls()))
 
     def test_invalid_settings_fail_before_any_environment_call(self):
