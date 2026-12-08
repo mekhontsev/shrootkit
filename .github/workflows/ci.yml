@@ -2,6 +2,7 @@ name: Recipe tests
 on:
   push:
     branches: [main, develop]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -18,3 +19,19 @@ jobs:
         run: |
           sh -n shrootkit
           python3 -m unittest discover -s tests
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: recipes
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - name: Publish the tested installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          gh release create "$GITHUB_REF_NAME" ./shrootkit --verify-tag --title "ShrootKit ${GITHUB_REF_NAME#v}" --generate-notes
