@@ -65,6 +65,10 @@ Use `--resume` in the host console to update the helper in an existing installat
 
 ## Installer front ends
 
+Each planned ShrootKit release starts a new milestone (for example, `2.0`);
+maintenance releases within it increment the second number (`2.1`). This
+number is independent of Shroot, MagicDesk and the catalog format below.
+
 `sh shrootkit --list-json` reads the recipe catalog without a Shroot installation.
 Check `format` (currently `1`) before using the distribution IDs, GUI choices and
 new-install defaults. `supportsPackageOptions` covers custom fonts, extra packages
