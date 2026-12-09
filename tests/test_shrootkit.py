@@ -128,6 +128,8 @@ if stage in ("exec", "login"):
         if f'[ "$VERSION_ID" = "{version}" ]' not in script:
             sys.exit(1)
         if 'exec "$system/activate"' in script:
+            if os.environ.get("TEST_FAIL") == "activate":
+                sys.exit(23)
             bootstrap.write_text(script)
             sys.exit(0)
         sys.exit(0 if initial and os.environ.get('TEST_DISTRO') == 'nixos' else 1)
@@ -2094,13 +2096,15 @@ packages ninja meson pkgconf
         self.assertEqual(['prune'], self.calls()[-1])
         self.assertFalse(list(self.directory.glob('magicdesk-import-*')))
 
-    def test_post_import_failures_clean_converter_and_offer_resume(self):
-        for distro, failure in (('steamos', 'validate'), ('armtix', 'validate')):
-            with self.subTest(distro=distro):
+    def test_post_import_failures_keep_target_and_release_only_its_converter(self):
+        for distro, failure in (('steamos', 'validate'), ('armtix', 'validate'),
+                               ('steamos', 'setup'), ('armtix', 'setup')):
+            with self.subTest(distro=distro, failure=failure):
                 self.log.unlink(missing_ok=True)
                 result = self.run_script('--yes', '--distro', distro, TEST_FAIL=failure)
                 self.assertEqual(23, result.returncode, result.stderr)
-                self.assertIn(f'--name {distro} --resume', result.stderr)
+                self.assertIn('Environment retained.', result.stderr)
+                self.assertEqual(f'--name {distro} --resume' in result.stderr, failure == 'setup')
                 if distro == 'steamos':
                     self.assertEqual([['remove', 'unpack'], ['prune']], self.calls()[-2:])
                 else:
@@ -3051,6 +3055,91 @@ write_settings() { echo "$gpu" > "$settings"; }
                 self.assertIn("Installation stopped", result.stderr)
                 if stage == "setup":
                     self.assertIn("--resume", result.stderr)
+
+    def test_json_listing_matches_the_readable_table(self):
+        result = self.run_script("--list-json", TEST_UID="10001")
+        self.assertEqual(0, result.returncode, result.stderr)
+        listing = json.loads(result.stdout)
+        self.assertEqual(1, listing["format"])
+        if Path("/system/bin/sh").is_file():
+            android = subprocess.run(["/system/bin/sh", str(self.script), "--list-json"], check=True,
+                                     env=dict(self.environment, PATH="/system/bin"), capture_output=True)
+            self.assertEqual(listing, json.loads(android.stdout))
+        rows = [line.split() for line in self.run_script("--list").stdout.splitlines()[1:]
+                if line and not line.startswith(("GUI ", "GNOME "))]
+        self.assertEqual([row[0] for row in rows], [d["id"] for d in listing["distributions"]])
+        self.assertEqual([], self.calls())
+        for row, distribution in zip(rows, listing["distributions"]):
+            with self.subTest(distro=distribution["id"]):
+                self.assertEqual(row[1], distribution["version"])
+                self.assertEqual(row[-1].split("/"), distribution["gui"])
+                self.assertIn(distribution["defaultGui"], distribution["gui"])
+                self.assertIn(distribution["defaultGpu"], listing["gpu"])
+                # Observe the actual selection without downloading or installing anything.
+                planned = self.run_script("--yes", "--distro", row[0], TEST_FAIL="--probe")
+                self.assertEqual(23, planned.returncode, planned.stderr)
+                self.assertIn(f"GUI={distribution['defaultGui']} | graphics={distribution['defaultGpu']}", planned.stdout)
+                self.assertEqual(row[0] != "steamos", distribution["supportsPackageOptions"])
+        # Every stage the installer can report is declared, and nothing else.
+        declared = set(re.findall(r"^\s*set_stage ([a-z-]+) ", SCRIPT.read_text(), re.M))
+        self.assertEqual(declared, set(listing["stages"]))
+
+    def test_events_report_stages_and_one_result_without_changing_readable_output(self):
+        plain = self.run_script("--yes")
+        self.assertEqual(0, plain.returncode, plain.stderr)
+        self.log.unlink(missing_ok=True)
+        self.payload.unlink(missing_ok=True)
+        result = self.run_script("--yes", "--events", "--downloads", str(self.directory / "events"),
+                                 TEST_RUNTIME_FEATURES="@@shrootkit result failed")
+        self.assertEqual(0, result.returncode, result.stderr)
+        records = result.stdout.splitlines()
+        self.assertTrue(all(line.startswith("@@shrootkit ") for line in records))
+        stages = [line.split()[2] for line in records if line.split()[1] == "stage"]
+        self.assertEqual(["preflight", "probe"], stages[:2])
+        self.assertEqual("complete", stages[-1])
+        self.assertEqual(["@@shrootkit result ok"], [r for r in records if " result " in r])
+        self.assertEqual(records[-1], "@@shrootkit result ok")
+        self.assertIn("Linux is ready", result.stderr)
+        self.assertIn("@@shrootkit result failed", result.stderr)
+        self.assertNotIn("@@shrootkit", plain.stdout)
+        for stage, retained, resume in [("download", "no", "no"), ("install", "unknown", "no"),
+                                        ("validate", "yes", "no"), ("setup", "yes", "yes")]:
+            with self.subTest(stage=stage):
+                self.log.unlink(missing_ok=True)
+                self.payload.unlink(missing_ok=True)
+                failed = self.run_script("--yes", "--events", "--downloads", str(self.directory / stage),
+                                         TEST_FAIL=stage)
+                self.assertEqual(23, failed.returncode)
+                results = [line for line in failed.stdout.splitlines() if line.startswith("@@shrootkit result")]
+                self.assertEqual(1, len(results), failed.stdout)
+                self.assertRegex(results[0], rf"^@@shrootkit result failed stage=[a-z-]+ status=23 retained={retained} resume={resume}$")
+
+    def test_events_early_failure_and_resume_advice(self):
+        for args, env, stage, status, retained, retry in [
+            (["--unknown", "--events"], {}, "preflight", 1, "no", "no"),
+            (["--events", "--resume"], {}, "preflight", 1, "unknown", "no"),
+            (["--resume", "--name", "work", "--distro", "debian", "--events"], {"TEST_FAIL": "detect"}, "preflight", 1, "unknown", "no"),
+            (["--resume", "--name", "work", "--events"], {"TEST_FAIL": "validate"}, "validate", 23, "yes", "no"),
+            (["--resume", "--name", "work", "--events"], {"TEST_FAIL": "setup"}, "packages", 23, "yes", "yes"),
+            (["--name", "work", "--distro", "alpine", "--events"], {"TEST_ENVIRONMENTS": "work"}, "source", 1, "yes", "no"),
+            (["--resume", "--name", "work", "--events"], {"TEST_DISTRO": "nixos", "TEST_NIXOS_UNACTIVATED": "1",
+                                                         "TEST_FAIL": "activate"}, "activate", 23, "yes", "yes"),
+        ]:
+            with self.subTest(args=args, env=env):
+                result = self.run_script("--yes", *args, **env)
+                self.assertEqual(status, result.returncode)
+                lines = result.stdout.splitlines()
+                self.assertEqual([f"@@shrootkit result failed stage={stage} status={status} retained={retained} resume={retry}"],
+                                 [line for line in lines if line.startswith("@@shrootkit result")])
+                self.assertEqual(lines[-1].split()[1], "result")
+                self.assertEqual("Retry: sh ~/shrootkit" in result.stderr, retry == "yes")
+        self.assertEqual(1, json.loads(self.run_script("--events", "--list-json").stdout)["format"])
+
+    @unittest.skipUnless(hasattr(os, 'openpty'), 'PTY required')
+    def test_events_cancel_before_install_is_not_success(self):
+        output = self.questions(b'alpine\nwork\nnone\nkeep\nkeep\nkeep\nkeep\nn\nn\n', args=("--events",))
+        self.assertEqual(["@@shrootkit result cancelled"], [s for s in output.splitlines() if s.startswith("@@shrootkit result")])
+        self.assertFalse(any(c[0] == "install" for c in self.calls()))
 
     def test_failed_resume_never_installs_over_an_existing_environment(self):
         result = self.run_script("--yes", "--resume", "--name", "work", TEST_FAIL="validate")

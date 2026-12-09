@@ -63,6 +63,31 @@ Run `exec shrootkit-init` **inside Linux** as guest root, not Android root.
 Shut down from inside the guest with its init system's shutdown command.
 Use `--resume` in the host console to update the helper in an existing installation.
 
+## Installer front ends
+
+`sh shrootkit --list-json` reads the recipe catalog without a Shroot installation.
+Check `format` (currently `1`) before using the distribution IDs, GUI choices and
+new-install defaults. `supportsPackageOptions` covers custom fonts, extra packages
+and package-cache settings, not graphics or account creation.
+
+Run `sh shrootkit --events --yes ...` with separate stdout and stderr. Stdout
+contains only newline-delimited records; the install log and prompts go to
+stderr. A terminal may display both streams together. Stages can repeat or be
+skipped; they are not percentages. For example:
+
+```text
+@@shrootkit stage packages
+@@shrootkit result failed stage=packages status=23 retained=yes resume=yes
+```
+
+The last record is `result ok`, `result cancelled` (stopped before installation),
+or `result failed` with the original exit status. On failure, `retained=yes`
+means the installer identified or published the environment; `no` means this
+run did not publish one, and `unknown` means its presence was not established.
+Offer `--resume` only for `resume=yes`, not merely because the environment
+exists. Require both `result ok` and exit status zero for success. If the
+process is killed or the stream is lost, there may be no final record.
+
 ## Testing recipes
 
 From a checkout, run:
