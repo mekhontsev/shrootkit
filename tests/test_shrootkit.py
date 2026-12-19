@@ -190,8 +190,11 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
     def system_setup_call(self):
         return next(c for c in self.calls() if c[0] == 'login' and '-s' in c)
 
+    def validation_command(self):
+        return next(c[-5:] for c in self.calls() if c[0] == 'login' and c[-6] == '-c' and c[-4] == 'sh')
+
     def validation_args(self):
-        return next(c[-3:] for c in self.calls() if c[0] == 'login' and c[-3] == 'sh')
+        return self.validation_command()[1:4]
 
     def dns_checks(self):
         return [json.loads(line) for line in self.dns_log.read_text().splitlines()] if self.dns_log.exists() else []
@@ -2289,7 +2292,7 @@ packages ninja meson pkgconf
                                          TEST_DISTRO='ubuntu', TEST_DISTRO_VERSION=version)
                 self.assertEqual(accepted, result.returncode == 0, result.stderr)
                 if accepted:
-                    self.assertTrue(any(c[-3:] == ['sh', 'ubuntu', version] for c in self.calls()))
+                    self.assertEqual(['sh', 'ubuntu', version], self.validation_args())
                     self.assertFalse(any(c[0] in ('install', 'download', 'dns') for c in self.calls()))
                 else:
                     self.assertEqual(['login'], [c[0] for c in self.calls()])
@@ -2367,6 +2370,46 @@ packages ninja meson pkgconf
         self.assertIn('if (!compositor->createRenderer())', result.stdout)
         self.assertIn('QCoreApplication::exit(1)', result.stdout)
         self.assertNotIn('glFinish(', result.stdout)
+
+    def test_only_a_fresh_validated_image_yields_its_empty_hosts_placeholder_to_shroot(self):
+        hosts = self.directory / 'guest hosts'
+        release = self.directory / 'os-release'
+        release.write_text('ID=debian\nVERSION_ID=13\n')
+
+        def validation(*options):
+            self.log.unlink(missing_ok=True)
+            result = self.run_script('--yes', '--name', 'work', '--gui', 'none', *options)
+            self.assertEqual(0, result.returncode, result.stderr)
+            script, *args = self.validation_command()
+            script = script.replace('/etc/os-release', shlex.quote(str(release)))
+            script = script.replace('/etc/hosts', shlex.quote(str(hosts)))
+            return ['sh', '-c', 'dpkg() { echo arm64; }\n' + script, *args]
+
+        fresh = validation()
+        resume = validation('--resume')
+        subprocess.run(fresh, check=True)
+        self.assertFalse(hosts.exists())
+        target = self.directory / 'managed'
+        hosts.symlink_to(target.name)
+        subprocess.run(fresh, check=True)
+        self.assertTrue(hosts.is_symlink())
+        target.touch()
+        subprocess.run(fresh, check=True)
+        self.assertTrue(hosts.is_symlink())
+        hosts.unlink()
+        hosts.write_text('192.0.2.42 custom\n')
+        subprocess.run(fresh, check=True)
+        self.assertEqual('192.0.2.42 custom\n', hosts.read_text())
+        hosts.write_text('')
+        inode = hosts.stat().st_ino
+        subprocess.run(resume, check=True)
+        self.assertEqual(inode, hosts.stat().st_ino)
+        release.write_text('ID=ubuntu\nVERSION_ID=26.04\n')
+        self.assertNotEqual(0, subprocess.run(fresh, capture_output=True).returncode)
+        self.assertEqual(inode, hosts.stat().st_ino)
+        release.write_text('ID=debian\nVERSION_ID=13\n')
+        subprocess.run(fresh, check=True)
+        self.assertFalse(hosts.exists())
 
     def test_resume_validates_without_reinstalling(self):
         result = self.run_script("--yes", "--name", "existing", "--resume")

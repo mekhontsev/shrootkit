@@ -8839,7 +8839,12 @@ admin_exec "$name" -- /bin/sh -c '
         steamos) [ "$VERSION_ID" = "$2" ] && [ "$(uname -m)" = aarch64 ] ;;
         nixos) [ "$VERSION_ID" = "$2" ] && [ -d /nix/store ] ;;
     esac || { echo "Unexpected distribution version or architecture; setup was not applied." >&2; exit 1; }
-' sh "$distro" "$version"
+    # Container images may reserve hosts for the runtime. Only a fresh import
+    # owns that placeholder. The next guest launch seeds it before package setup.
+    if [ "$3" = no ] && [ ! -L /etc/hosts ] && [ -f /etc/hosts ] && [ ! -s /etc/hosts ]; then
+        rm /etc/hosts
+    fi
+' sh "$distro" "$version" "$resume"
 target_state=resumable
 setup_exec() {
     set -- -- /bin/sh -s -- "$@"
