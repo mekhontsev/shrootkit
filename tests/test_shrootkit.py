@@ -1175,6 +1175,38 @@ packages() {{ echo add; }}
                 self.assertEqual(status, result.returncode, result.stderr)
                 self.assertEqual(['refresh', 'apk fix'] + ([] if status else ['add']), result.stdout.splitlines())
 
+    def test_empty_container_hosts_file_gets_loopback_and_host_names(self):
+        setup = self.run_script('--print-system-setup').stdout
+        start = setup.index('if [ "$locale_name" != keep ]; then', setup.index('setup_locked=no'))
+        fragment = setup[start:setup.index('if [ -n "$new_user" ]; then', start)]
+        script = (self.config_publisher(setup) + '\nlocale_name=keep\nhostname() { echo box.example; }\n'
+                  + fragment.replace('/etc/hosts', '"$1"'))
+        hosts = self.directory / 'guest hosts'
+        target = self.directory / 'managed'
+        target.touch()
+
+        def configure():
+            subprocess.run(['sh', '-eu', '-c', script, 'setup', str(hosts)], check=True, timeout=5)
+
+        configure()
+        self.assertFalse(hosts.exists())
+        hosts.symlink_to(target.name)
+        configure()
+        self.assertTrue(hosts.is_symlink())
+        self.assertEqual('', target.read_text())
+        hosts.unlink()
+        hosts.write_text('192.0.2.42 custom\n')
+        configure()
+        self.assertEqual('192.0.2.42 custom\n', hosts.read_text())
+        hosts.write_text('')
+        configure()
+        self.assertEqual(['127.0.0.1 localhost', '::1 localhost ip6-localhost ip6-loopback',
+                          '127.0.1.1 box.example'], hosts.read_text().splitlines())
+        self.assertEqual(0o644, hosts.stat().st_mode & 0o777)
+        inode = hosts.stat().st_ino
+        configure()
+        self.assertEqual(inode, hosts.stat().st_ino)
+
     def test_rpm_setup_restores_package_declared_helper_capabilities(self):
         setup = self.run_script('--print-system-setup').stdout
         start = setup.index('case "$family" in', setup.index('setup_locked=no'))
