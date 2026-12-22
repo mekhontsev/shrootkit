@@ -63,6 +63,12 @@ Run `exec shrootkit-init` **inside Linux** as guest root, not Android root.
 Shut down from inside the guest with its init system's shutdown command.
 Use `--resume` in the host console to update the helper in an existing installation.
 
+On systemd, early `systemd-sysusers` diagnostics go to the console or, for
+a session without a terminal, to `/run/systemd-sysusers.log` until shutdown.
+Loading kernel modules and crediting the kernel entropy pool belong to the
+host. Their services, including `haveged`, are skipped in containers, not
+disabled for a native boot.
+
 ## Installer front ends
 
 ShrootKit releases use `major.minor.patch`, independently of Shroot,
