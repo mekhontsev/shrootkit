@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'shrootkit'
 
 class FlatpakGLTest(unittest.TestCase):
     def setUp(self):
-        source = SCRIPT.read_text().split("cat <<'FLATPAK_GL_PY'\n", 1)[1].split('\nFLATPAK_GL_PY', 1)[0]
+        source = subprocess.check_output(['sh', str(SCRIPT), '--print-flatpak-gl-helper'], text=True, timeout=5)
         self.helper = types.ModuleType('flatpak_gl')
         exec(compile(source, str(SCRIPT) + ':flatpak_gl_helper', 'exec'), self.helper.__dict__)
         temporary = tempfile.TemporaryDirectory()
@@ -98,6 +98,18 @@ class FlatpakGLTest(unittest.TestCase):
                     self.assertEqual(path.stat().st_mode & 0o777, expected)
         self.assertEqual((self.link / 'lib/driver.so').readlink(), Path(source.name))
         self.assertEqual(source.stat().st_mode & 0o777, 0o600)
+
+    def test_publish_panvk_from_the_selected_mesa_build(self):
+        self.runtime()
+        icds = self.prefix / 'share/vulkan/icd.d'
+        (icds / 'freedreno_icd.aarch64.json').unlink()
+        library = self.prefix / 'lib/libvulkan_panfrost.so'
+        (self.prefix / 'lib/libvulkan_freedreno.so').rename(library)
+        (icds / 'panfrost_icd.aarch64.json').write_text(json.dumps({'ICD': {'library_path': str(library)}}))
+        self.helper.prepare(self.base, self.prefix)
+        icd = json.loads((self.link / 'vulkan/icd.d/magicdesk.json').read_text())
+        self.assertEqual(icd['ICD']['library_path'],
+                         '/usr/lib/aarch64-linux-gnu/GL/host/lib/libvulkan_panfrost.so')
 
     def test_publish_relocated_library_bundle_without_rebuild(self):
         self.runtime()

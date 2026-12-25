@@ -8,8 +8,8 @@ Usage: sh shrootkit [--distro ID] [OPTIONS]
 
 Install an ARM64 Linux userspace in Shroot. Choose applications or a desktop
 independently of the distribution. Installation output stays in this console.
-New environments use software rendering unless Turnip is selected; SteamOS
-defaults to automatic Turnip detection and a Wayland Plasma desktop.
+New environments use software rendering unless a GPU profile is selected;
+SteamOS defaults to automatic GPU detection and a Wayland Plasma desktop.
 
   --distro ID   Debian 13 (default), Ubuntu 26.04 LTS, Alpine 3.25, Fedora 45,
                 Arch Linux ARM, openSUSE Tumbleweed, openKylin 3.0, Deepin 25,
@@ -24,9 +24,10 @@ defaults to automatic Turnip detection and a Wayland Plasma desktop.
                 gnome: experimental nested shell
   --protocol P  x11, wayland, both (default); installer application entries
   --gpu keep    Retain the renderer; refresh its launch profile on resume (default)
-  --gpu auto    Try Turnip when KGSL is accessible, otherwise use software
+  --gpu auto    Probe accessible Adreno KGSL or Mali Kbase, otherwise use software
   --gpu software  Use the distribution's software renderer
   --gpu turnip  Build private Mesa/Zink/Turnip for a supported Adreno KGSL GPU
+  --gpu panvk   Build private Mesa/Zink/PanVK for Mali Kbase
   --jobs N      Compiler jobs (Mesa/KWin/Weston and Nix), 1-8 (default: 4)
   --locale L    system (host locale; default for new installs), keep,
                 or a UTF-8 locale such as en_US.UTF-8; resume defaults to keep
@@ -52,14 +53,15 @@ defaults to automatic Turnip detection and a Wayland Plasma desktop.
   --print-nixos-module  Print the generated NixOS module
   --print-graphics-setup [keep]  Print the guest graphics setup or profile refresh
   --print-weston-setup  Print the guest Weston compatibility recipe
-  --print-mesa-patch  Print the embedded patch without running the installer
-  --print-mesa-source  Print pinned graphics source versions and SHA-256 values
+  --print-mesa-patch [turnip|panvk]    Print the driver's Mesa patch
+  --print-mesa-source [turnip|panvk]   Print pinned source versions and SHA-256 values
+  --print-mesa-options [turnip|panvk]  Print Meson flags (default: turnip)
   --print-flatpak-gl-helper  Print the embedded Flatpak GL publisher
   --print-snap-gpu-helper  Print the embedded Snap GPU publisher
   --print-kwin-patch [VERSION]  Print the matching embedded KWin patch
   --print-recovery-reader  Print the embedded SteamOS image converter
 
-Turnip builds inside Linux, needs several GB of free space and can take a while.
+Private Mesa builds inside Linux, needs several GB of free space and can take a while.
 The source version and SHA-256 are pinned; no Android or distribution drivers are replaced.
 Failed builds retain the previous profile and can be resumed. New launches use
 the selected profile; already running programs are not restarted.
@@ -154,7 +156,7 @@ configurations_json() (
             for (i=1; i<=n; i++) printf "%s%s", (i==1 ? "" : ","),quote(profiles[i])
             printf "],\"defaultGui\":%s,\"defaultGpu\":%s,\"supportsPackageOptions\":%s}",quote($5),quote($6),$7
         }'
-    printf '],"gpu":["keep","software","auto","turnip"],"fonts":["basic","cjk","keep"],'
+    printf '],"gpu":["keep","software","auto","turnip","panvk"],"fonts":["basic","cjk","keep"],'
     printf '"stages":["preflight","probe","source","helper","checksum","download","convert","image","activate","validate","build-dependencies","build","packages","steam","complete"]}\n'
 )
 
@@ -327,7 +329,7 @@ DISTRO
 
 mesa_patch() {
     cat <<'PATCH'
-Mesa 26.3.1: explicitly selected Zink uses Kopper without a DRM render node.
+Explicitly selected Zink uses Kopper without a DRM render node.
 Non-DRM EGL devices follow the actual Gallium renderer's acceleration and UUID,
 including surfaceless contexts. Software drivers remain software devices.
 KGSL calibrated timestamps use the kernel timestamp ioctl when available;
@@ -429,6 +431,33 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     /* Signal all threads to terminate. */
     if (keep_num_threads >= queue->num_threads) {
        return;
+PATCH
+    if [ "${1:-turnip}" = panvk ]; then
+        # This tree re-creates inherited workers before the first locked submit.
+        cat <<'PATCH'
+@@ -673,6 +672,19 @@
+ {
+    struct util_queue_job *ptr;
+
++   if (queue->flags & UTIL_QUEUE_DEFERRED) {
++      unsigned wanted = queue->num_threads;
++      queue->flags &= ~UTIL_QUEUE_DEFERRED;
++      queue->num_threads = 0;
++      /* A fork child has its own first-submit path below. */
++      if (wanted) {
++         util_queue_adjust_num_threads_locked(queue, wanted);
++         if (!queue->num_threads) {
++            fprintf(stderr, "Mesa: could not start worker queue %s\n", queue->name);
++            abort();
++         }
++      }
++   }
+ #if DETECT_OS_POSIX
+    if (queue->num_threads == 0 && queue->respawn_after_fork)
+       util_queue_respawn_after_fork_locked(queue);
+PATCH
+    else
+        cat <<'PATCH'
 @@ -568,6 +567,19 @@
 
     if (!locked)
@@ -449,6 +478,9 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     if (queue->num_threads == 0) {
        if (!locked)
           mtx_unlock(&queue->lock);
+PATCH
+    fi
+    cat <<'PATCH'
 @@ -714,7 +726,7 @@
     mtx_lock(&queue->lock);
 
@@ -695,14 +727,14 @@ Explicit worker counts and normal parallel scheduling are retained after startup
 
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
-@@ -850,6 +850,21 @@
-    _EGLDevice *dev;
-    int render_fd;
-
+@@ -849,6 +849,21 @@
+ dri2_setup_device(_EGLDisplay *disp, EGLBoolean software)
+ {
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
 +   /* A Gallium screen can use a non-DRM device even with a swrast loader. */
 +   if (dri2_dpy->fd_render_gpu < 0 && dri2_dpy->dri_screen_render_gpu) {
 +      struct pipe_screen *screen = dri2_dpy->dri_screen_render_gpu->base.screen;
-+      dev = NULL;
++      _EGLDevice *dev = NULL;
 +      if (!screen->caps.accelerated) {
 +         dev = _eglFindDevice(-1, true);
 +      } else if (screen->get_device_uuid) {
@@ -714,8 +746,8 @@ Explicit worker counts and normal parallel scheduling are retained after startup
 +      return dev != NULL;
 +   }
 +
-    /* If we're not software, we need a DRM node FD */
-    assert(software || dri2_dpy->fd_render_gpu >= 0);
+    _EGLDevice *dev;
+    int render_fd;
 
 --- a/src/egl/drivers/dri2/platform_surfaceless.c
 +++ b/src/egl/drivers/dri2/platform_surfaceless.c
@@ -753,6 +785,9 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     return true;
  }
 
+PATCH
+    if [ "${1:-turnip}" = turnip ]; then
+        cat <<'PATCH'
 --- a/src/freedreno/vulkan/tu_knl.h
 +++ b/src/freedreno/vulkan/tu_knl.h
 @@ -129,6 +129,7 @@
@@ -857,18 +892,19 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     struct tu_physical_device *device = static_cast<struct tu_physical_device *>(
        vk_zalloc(&instance->vk.alloc, sizeof(*device), 8,
 
+PATCH
+    fi
+    cat <<'PATCH'
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
-@@ -34,6 +34,9 @@
+@@ -34,4 +34,7 @@
  #include "zink_public.h"
  #include "zink_query.h"
- #include "zink_resource.h"
 +#include "frontend/sw_winsys.h"
 +#include "util/u_inlines.h"
 +#include "util/u_surface.h"
+ #include "zink_resource.h"
  #include "zink_state.h"
- #include "nir_to_spirv/nir_to_spirv.h" // for SPIRV_VERSION
-
 @@ -91,6 +94,7 @@
 
  #ifdef HAVE_LIBDRM
@@ -947,15 +983,13 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     close(fd);
     if (ret) {
        if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
-@@ -2622,7 +2668,7 @@
-          .flags = write ? DMA_BUF_SYNC_RW : DMA_BUF_SYNC_READ,
+@@ -2623,5 +2669,5 @@
           .fd = sync_file_fd,
        };
 -      int ioctl_ret = drmIoctl(fd, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &import);
 +      int ioctl_ret = mesa_dmabuf_import_sync_file(fd, &import);
        if (ioctl_ret) {
           if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
-             assert(!"how did this fail?");
 @@ -3964,9 +4010,10 @@
     struct zink_screen *ret = zink_internal_create_screen(config, -1, -1, 0);
     if (ret) {
@@ -1023,6 +1057,10 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     return &ws->base;
  }
 
+PATCH
+    # Kbase already uses CPU-visible presentation without a DRM render node.
+    if [ "${1:-turnip}" = turnip ]; then
+        cat <<'PATCH'
 --- a/src/vulkan/wsi/wsi_common_wayland.c
 +++ b/src/vulkan/wsi/wsi_common_wayland.c
 @@ -107,6 +107,7 @@
@@ -1432,6 +1470,9 @@ Explicit worker counts and normal parallel scheduling are retained after startup
     chain->has_async_may_tear = present_caps & XCB_PRESENT_CAPABILITY_ASYNC_MAY_TEAR;
     chain->has_reliable_msc = !wsi_conn->is_xwayland;
 
+PATCH
+    fi
+    cat <<'PATCH'
 --- a/src/vulkan/wsi/wsi_common_drm.c
 +++ b/src/vulkan/wsi/wsi_common_drm.c
 @@ -36,6 +36,7 @@
@@ -5497,12 +5538,9 @@ mesa_options() {
     cat <<'MESA_OPTIONS'
 -Dauto_features=disabled
 -Dplatforms=x11,wayland
--Dllvm=disabled
 -Dxmlconfig=disabled
 -Dbuild-tests=false
 -Dgallium-rusticl=false
--Dvulkan-drivers=freedreno
--Dfreedreno-kmds=msm,kgsl
 -Dgallium-drivers=zink,softpipe
 -Dopengl=true
 -Dgles1=enabled
@@ -5513,11 +5551,54 @@ mesa_options() {
 -Dglvnd=enabled
 -Dgallium-va=disabled
 MESA_OPTIONS
+    if [ "$1" = panvk ]; then
+        printf '%s\n' -Dvulkan-drivers=panfrost -Dpanfrost-kmds=kbase -Dpanfrost-rust=false \
+            -Dllvm=enabled -Dshared-llvm=enabled -Ddraw-use-llvm=false -Dspirv-tools=enabled
+    else
+        printf '%s\n' -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm,kgsl -Dllvm=disabled
+    fi
 }
 
 mesa_source() {
-    printf '%s\n' 'version=26.3.1' 'archive_sha=4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961'
+    if [ "${1:-turnip}" = panvk ]; then
+        # lfdevs' Linux port of zenithblue-oss/panvk-kbase-android, ARM64 release r1.
+        printf '%s\n' 'version=27.0.0-devel' \
+            'archive_url=https://codeload.github.com/lfdevs/mesa-for-android-container/tar.gz/6b21d7dc74f9a04e69988893798819385b6f914c' \
+            'archive_sha=13e637240e384e9f5b5e5bd4a358c0078343ddde49fffe92c2bfcdc0e48f7e8d'
+    else
+        printf '%s\n' 'version=26.3.1' 'archive_sha=4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961'
+    fi
     printf '%s\n' 'protocols_version=1.49' 'protocols_sha=ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14'
+}
+
+mesa_driver_inputs() {
+    mesa_source "$1"
+    if [ "$1" = turnip ]; then
+        printf '%s\n' 'archive_url=https://archive.mesa3d.org/mesa-$version.tar.xz'
+    fi
+    cat <<'INPUTS'
+    cat > "$1/mesa-options" <<'MESA_BUILD_OPTIONS'
+INPUTS
+    mesa_options "$1"
+    cat <<'INPUTS'
+MESA_BUILD_OPTIONS
+    cat > "$1/mesa.patch" <<'MESA_PATCH'
+INPUTS
+    mesa_patch "$1"
+    printf '%s\n' MESA_PATCH
+}
+
+# Selection happens in the guest. Hash only the selected driver's inputs
+# with the common recipe, so updating one Mesa tree does not rebuild the other.
+mesa_inputs() {
+    for driver in turnip panvk; do
+        inputs=$(mesa_driver_inputs "$driver")
+        if [ "${1:-}" = fhs ]; then
+            digest=$(printf '%s\n' "$inputs" | sha256sum)
+            printf 'mesa_%s_digest=%s\n' "$driver" "${digest%% *}"
+        fi
+        printf 'mesa_%s() {\n%s\n}\n' "$driver" "$inputs"
+    done
 }
 
 mesa_probe_source() {
@@ -5547,6 +5628,20 @@ __attribute__((constructor)) static void probe(void) {
     _exit(0);
 }
 MESA_PROBE
+}
+
+mesa_bundle_icd() {
+    cat <<'ICD'
+def mesa_icd(prefix):
+    directory = prefix / 'share/vulkan/icd.d'
+    names = [name for name in ('freedreno_icd.aarch64.json', 'panfrost_icd.aarch64.json')
+             if (directory / name).is_file()]
+    if len(names) != 1:
+        raise ValueError('Expected one private Mesa Vulkan driver in ' + str(directory))
+    return names[0]
+
+
+ICD
 }
 
 flatpak_gl_helper() {
@@ -5679,6 +5774,9 @@ def relocate_json(source, target, root):
     target.chmod(0o644)
 
 
+FLATPAK_GL_PY
+    mesa_bundle_icd
+    cat <<'FLATPAK_GL_PY'
 def stage_bundle(prefix, directory, layout):
     shutil.copytree(prefix / 'lib', directory / 'lib', symlinks=True)
     # The sandbox user reads the copy; the installer must also be able to
@@ -5694,7 +5792,7 @@ def stage_bundle(prefix, directory, layout):
     # Development files are not part of a runtime extension.
     shutil.rmtree(directory / 'lib/pkgconfig', ignore_errors=True)
     root = '/usr/' + layout + '/host'
-    relocate_json(prefix / 'share/vulkan/icd.d/freedreno_icd.aarch64.json',
+    relocate_json(prefix / 'share/vulkan/icd.d' / mesa_icd(prefix),
                   directory / 'vulkan/icd.d/magicdesk.json', root)
     relocate_json(prefix / 'share/glvnd/egl_vendor.d/50_mesa.json',
                   directory / 'glvnd/egl_vendor.d/50_magicdesk.json', root)
@@ -5788,7 +5886,7 @@ def sdk_build(base, prefix, metadata, cache):
         raise ValueError('Mesa source selection does not match its build configuration')
     source = Path(config['source'])
     if not source.is_absolute() or not (source / '.patched').is_file():
-        raise ValueError('Mesa sources are missing; resume the Turnip recipe first')
+        raise ValueError('Mesa sources are missing; resume the selected GPU recipe first')
     data = configparser.ConfigParser(interpolation=None, strict=False)
     data.read(metadata)
     runtime = data.get('Runtime', 'runtime')
@@ -6083,15 +6181,15 @@ FLATPAK_GL_PY
 
 # Consumers supply the library search path and the prefix visible in their
 # own filesystem. Use a distinct GLVND name: DT_RPATH can precede LD_LIBRARY_PATH.
-turnip_environment() {
-    cat <<'TURNIP_ENV'
+mesa_environment() {
+    cat <<'MESA_ENV'
 export LIBGL_DRIVERS_PATH="$_md_gpu/lib/dri" GBM_BACKENDS_PATH="$_md_gpu/lib/gbm"
 export __EGL_VENDOR_LIBRARY_FILENAMES="$_md_gpu/share/glvnd/egl_vendor.d/50_mesa.json"
 export __GLX_VENDOR_LIBRARY_NAME=${__GLX_VENDOR_LIBRARY_NAME-shrootkit}
-export VK_DRIVER_FILES="$_md_gpu/share/vulkan/icd.d/freedreno_icd.aarch64.json"
+export VK_DRIVER_FILES="$_md_gpu/share/vulkan/icd.d/$_md_icd"
 export MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink LIBGL_KOPPER_DRI2=true
-unset LIBGL_ALWAYS_SOFTWARE _md_gpu
-TURNIP_ENV
+unset LIBGL_ALWAYS_SOFTWARE _md_gpu _md_icd
+MESA_ENV
 }
 
 snap_gpu_helper() {
@@ -6143,11 +6241,12 @@ class GPUContent:
 
 
 PROVIDERS = {gpu.provider: gpu for gpu in (GPUContent('2404', 'core24'), GPUContent('2604', 'core26'))}
-FORMAT = '3'
+FORMAT = '4'
 MANGLER = '''_md_gpu=$COMPONENT_PATH
+_md_icd=@ICD@
 export LD_LIBRARY_PATH="$_md_gpu/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 SNAP_GPU_PY
-    turnip_environment
+    mesa_environment
     cat <<'SNAP_GPU_PY'
 export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
 '''
@@ -6228,6 +6327,9 @@ def wait_for_component(gpu, provider, identity):
         os.close(fd)
 
 
+SNAP_GPU_PY
+    mesa_bundle_icd
+    cat <<'SNAP_GPU_PY'
 def stage_bundle(gpu, prefix, root, identity):
     shutil.copytree(prefix / 'lib', root / 'lib', symlinks=True)
     alias = root / 'lib/libGLX_shrootkit.so.0'
@@ -6239,7 +6341,8 @@ def stage_bundle(gpu, prefix, root, identity):
     for path in (root / 'lib').rglob('*'):
         if path.is_symlink() and not path.resolve().is_relative_to((root / 'lib').resolve()):
             raise ValueError('Mesa library link escapes its bundle: ' + str(path))
-    for name in ('vulkan/icd.d/freedreno_icd.aarch64.json', 'glvnd/egl_vendor.d/50_mesa.json'):
+    icd = mesa_icd(prefix)
+    for name in ('vulkan/icd.d/' + icd, 'glvnd/egl_vendor.d/50_mesa.json'):
         data = json.loads((prefix / 'share' / name).read_text())
         library = Path(data['ICD']['library_path']).name
         if not (root / 'lib' / library).is_file():
@@ -6249,13 +6352,13 @@ def stage_bundle(gpu, prefix, root, identity):
         target = root / 'share' / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(data) + '\n')
-    (root / gpu.mangler).write_text(gpu.script)
+    (root / gpu.mangler).write_text(gpu.script.replace('@ICD@', icd))
     (root / gpu.sentinel).write_text(identity + '\n')
     (root / 'meta').mkdir()
     (root / 'meta/snap.yaml').write_text(f'''name: {gpu.bundle}
 version: 'md-{identity[:24]}'
 summary: Locally prepared MagicDesk Mesa
-description: Turnip and Zink for the {gpu.provider} GPU content provider.
+description: Mesa Vulkan and Zink for the {gpu.provider} GPU content provider.
 architectures: [arm64]
 base: {gpu.base}
 confinement: strict
@@ -6435,22 +6538,67 @@ unset MESA_VK_WSI_DEBUG
 PROFILE
 }
 
-turnip_admission() {
-    cat <<'TURNIP_ADMISSION'
-working_turnip() (
+graphics_selection() {
+    cat <<'GPU_SELECT'
+gpu_accessible() {
+    [ -c "$1" ] && [ -r "$1" ] && [ -w "$1" ]
+}
+select_graphics() {
+    automatic=no
+    case "$gpu" in
+        keep|software) return 0 ;;
+        auto)
+            automatic=yes
+            if gpu_accessible /dev/kgsl-3d0; then gpu=turnip
+            elif gpu_accessible /dev/mali0; then gpu=panvk
+            else
+                echo 'No accessible KGSL or Mali Kbase device; selecting software rendering.'
+                gpu=software
+            fi
+            return 0 ;;
+        turnip) node=/dev/kgsl-3d0 ;;
+        panvk) node=/dev/mali0 ;;
+        *) return 1 ;;
+    esac
+    gpu_accessible "$node" || {
+        echo "$gpu requires access to $node; the graphics profile is unchanged." >&2
+        return 1
+    }
+}
+GPU_SELECT
+}
+
+graphics_admission() {
+    cat <<'GPU_ADMISSION'
+working_gpu() (
     log=$1; shift
+    case "$gpu" in
+        turnip) expected=TURNIP ;;
+        panvk) expected=PANVK ;;
+        *) exit 1 ;;
+    esac
     unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
     # Even with WAYLAND_DISPLAY unset a loader can try the default wayland-0.
     XDG_RUNTIME_DIR=$(mktemp -d) || exit 1
     export XDG_RUNTIME_DIR
     trap 'rmdir -- "$XDG_RUNTIME_DIR"' 0
-    # EVENT_WAIT: enumeration must finish and identify Turnip before profile activation.
+    # EVENT_WAIT: enumeration must finish and identify the requested driver before activation.
     status=0
     timeout 30 "$@" > "$log" 2>&1 || status=$?
     cat "$log"
-    [ "$status" = 0 ] && grep -Eq 'driverID[[:space:]]*=[[:space:]]*DRIVER_ID_MESA_TURNIP([[:space:]]|$)' "$log"
+    [ "$status" = 0 ] && grep -Eq "driverID[[:space:]]*=[[:space:]]*DRIVER_ID_MESA_${expected}([[:space:]]|$)" "$log"
 )
-TURNIP_ADMISSION
+admit_graphics() {
+    if ! working_gpu "$@"; then
+        [ "$automatic" = yes ] || {
+            echo "No working $gpu GPU; the graphics profile is unchanged." >&2
+            return 1
+        }
+        echo "$gpu could not initialize this GPU; selecting software rendering."
+        gpu=software
+    fi
+}
+GPU_ADMISSION
 }
 
 graphics_consumers() {
@@ -6473,15 +6621,13 @@ graphics_build() {
     distribution_support
     build_support
     mesa_cache_support
+    graphics_selection
     cat <<'GPU_HEAD'
 set -eu
 umask 022
 gpu=$1
 jobs=$2
 recipe=$3
-GPU_HEAD
-    mesa_source
-    cat <<'GPU_HEAD'
 mkdir -p /var/lib/magicdesk /etc/profile.d
 exec 9>/var/lib/magicdesk/installer.lock
 flock -n 9 || { echo 'Another graphics setup is running in this environment.' >&2; exit 1; }
@@ -6493,11 +6639,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p /usr/local/libexec /usr/local/bin /etc/magicdesk
-cat > /etc/magicdesk/mesa-options <<'MESA_BUILD_OPTIONS'
-GPU_HEAD
-    mesa_options
-    cat <<'GPU_HEAD'
-MESA_BUILD_OPTIONS
 
 prepare_meson() {
     meson_tool=$(command -v meson || :)
@@ -6605,30 +6746,9 @@ prepare_glvnd() {
     export PKG_CONFIG_PATH="$private_glvnd/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 }
 
-automatic=no
-if [ "$gpu" = auto ]; then
-    automatic=yes
-    gpu=software
-    if [ -c /dev/kgsl-3d0 ] && [ -r /dev/kgsl-3d0 ] && [ -w /dev/kgsl-3d0 ]; then
-        gpu=turnip
-    else
-        printf 'KGSL is unavailable; selecting software rendering.\n'
-    fi
-fi
-if [ "$gpu" != turnip ] && [ "$build_phase" = dependencies ]; then exit 0; fi
-if [ "$gpu" = turnip ]; then
-    [ -c /dev/kgsl-3d0 ] && [ -r /dev/kgsl-3d0 ] && [ -w /dev/kgsl-3d0 ] || {
-        echo 'Turnip requires access to /dev/kgsl-3d0; the graphics profile is unchanged.' >&2
-        exit 1
-    }
-    prefix=/opt/magicdesk/mesa/$version-$recipe
-    work=/var/cache/magicdesk/mesa/$version-$recipe
-    mkdir -p "$work"
-    cat > "$work/wayland-zink.patch" <<'MESA_PATCH'
-GPU_HEAD
-    mesa_patch
-    cat <<'GPU_BODY'
-MESA_PATCH
+select_graphics
+if [ "$gpu" = software ] && [ "$build_phase" = dependencies ]; then exit 0; fi
+if [ "$gpu" != software ]; then
     if [ "$build_phase" != build ]; then
     case "$family" in
     apt) packages build-essential meson ccache ninja-build pkg-config \
@@ -6659,16 +6779,49 @@ MESA_PATCH
         wayland-devel wayland-protocols libglvnd-devel Vulkan-Headers Vulkan-Tools \
         libX11-devel libXext-devel libXfixes-devel libXxf86vm-devel libXrandr-devel libxshmfence-devel libxcb-devel ;;
     esac
+    if [ "$gpu" = panvk ]; then
+        # PanVK compiles OpenCL shaders at build time. The translator must
+        # match the distribution's LLVM ABI.
+        case "$family" in
+            apt)
+                packages llvm-dev libclang-dev libclang-cpp-dev spirv-tools
+                llvm_version=$(llvm-config --version)
+                packages "libllvmspirvlib-${llvm_version%%.*}-dev"
+                if ! pkg-config --exists SPIRV-Tools; then packages spirv-tools-dev; fi ;;
+            apk)
+                packages llvm-dev spirv-tools-dev spirv-llvm-translator-dev
+                llvm_version=$(llvm-config --version)
+                packages "clang${llvm_version%%.*}-dev" ;;
+            dnf) packages llvm-devel clang-devel spirv-llvm-translator-devel spirv-tools-devel ;;
+            pacman|recovery) packages llvm clang spirv-llvm-translator spirv-tools ;;
+            zypper) packages llvm-devel clang-devel libLLVMSPIRVLib-devel spirv-tools-devel ;;
+            xbps) packages llvm clang SPIRV-LLVM-Translator-devel SPIRV-Tools-devel ;;
+        esac
+    fi
     fi
     [ "$build_phase" != dependencies ] || exit 0
+    case "$gpu" in
+        turnip) selected_digest=$mesa_turnip_digest ;;
+        panvk) selected_digest=$mesa_panvk_digest ;;
+    esac
+    recipe=$(printf '%s\n' "$recipe" "$selected_digest" | sha256sum)
+    recipe=$gpu-${recipe%% *}
+    work=/var/cache/magicdesk/mesa/$recipe
+    mkdir -p "$work"
+    "mesa_$gpu" "$work"
+    prefix=/opt/magicdesk/mesa/$recipe
     if [ ! -f "$prefix/.complete" ]; then
         mkdir -p /var/cache/magicdesk/mesa/downloads
-        archive=/var/cache/magicdesk/mesa/downloads/mesa-$version.tar.xz
+        case "$gpu" in
+            turnip) archive_name=mesa-$version.tar.xz ;;
+            panvk) archive_name=mesa-panvk-$archive_sha.tar.gz ;;
+        esac
+        archive=/var/cache/magicdesk/mesa/downloads/$archive_name
         if ! printf '%s  %s\n' "$archive_sha" "$archive" | sha256sum -c - >/dev/null 2>&1; then
             # EVENT_WAIT: download progress; a stalled connection fails and curl retries it.
             curl --fail --location --proto '=https' --proto-redir '=https' \
                 --connect-timeout 30 --speed-limit 1 --speed-time 60 --retry 3 --output "$archive.part" \
-                "https://archive.mesa3d.org/mesa-$version.tar.xz"
+                "$archive_url"
             printf '%s  %s\n' "$archive_sha" "$archive.part" | sha256sum -c -
             mv "$archive.part" "$archive"
         fi
@@ -6676,12 +6829,10 @@ MESA_PATCH
         if [ ! -f "$source/.patched" ]; then
             rm -rf "$source" "$work/build" "$work/unpack"
             mkdir "$work/unpack"
-            tar --no-same-owner -xJf "$archive" -C "$work/unpack"
-            source_tmp=$work/unpack/mesa-$version
-            patch --batch --forward --fuzz=0 -p1 -d "$source_tmp" < "$work/wayland-zink.patch"
-            touch "$source_tmp/.patched"
-            mv "$source_tmp" "$source"
-            rmdir "$work/unpack"
+            tar --no-same-owner --strip-components=1 -xf "$archive" -C "$work/unpack"
+            patch --batch --forward --fuzz=0 -p1 -d "$work/unpack" < "$work/mesa.patch"
+            touch "$work/unpack/.patched"
+            mv "$work/unpack" "$source"
         fi
         prepare_meson
         prepare_wayland_protocols
@@ -6689,12 +6840,11 @@ MESA_PATCH
         install -d -m 0700 "$mesa_cache"
         mesa_cache_environment "$work"
         export CC="ccache ${CC:-cc}" CXX="ccache ${CXX:-c++}"
-        # Both KMDs are needed: Vulkan WSI also uses the DRM image allocator.
         set -- --prefix="$prefix" --libdir=lib --buildtype=release --wrap-mode=nodownload \
             "-Dc_link_args=-Wl,-rpath,\$ORIGIN:\$ORIGIN/..:$prefix/lib" \
             "-Dcpp_link_args=-Wl,-rpath,\$ORIGIN:\$ORIGIN/..:$prefix/lib" \
             '-Dgbm-backends-path=$ORIGIN/gbm'
-        while IFS= read -r option; do set -- "$@" "$option"; done < /etc/magicdesk/mesa-options
+        while IFS= read -r option; do set -- "$@" "$option"; done < "$work/mesa-options"
         if [ -f "$work/build/build.ninja" ]; then
             "$meson_tool" setup --reconfigure "$work/build" "$source" "$@" </dev/null
         else
@@ -6725,21 +6875,26 @@ EGL_MANIFEST
         mv "$work/stage$prefix" "$prefix"
     fi
     [ "$(cat "$prefix/.complete")" = "$recipe" ] || { echo 'Mesa build identity mismatch.' >&2; exit 1; }
-    publish_config /etc/magicdesk/mesa-build.json 644 - python3 - "$work/source" "$recipe" "$jobs" <<'MESA_BUILD_CONFIG'
-import json
-from pathlib import Path
-import sys
-print(json.dumps(dict(source=sys.argv[1], identity=sys.argv[2], jobs=int(sys.argv[3]),
-    options=Path('/etc/magicdesk/mesa-options').read_text().splitlines())))
-MESA_BUILD_CONFIG
     cat > "$work/flatpak-gl-probe.c" <<'PROBE'
-GPU_BODY
+GPU_HEAD
     mesa_probe_source
     cat <<'GPU_BODY'
 PROBE
     cc -O2 -shared -fPIC -nostdlib "$work/flatpak-gl-probe.c" -o "$work/flatpak-gl-probe"
     install -m 755 "$work/flatpak-gl-probe" /usr/local/libexec/magicdesk-mesa-probe
 fi
+GPU_BODY
+}
+
+graphics_build_record() {
+    cat <<'GPU_BODY'
+    publish_config /etc/magicdesk/mesa-build.json 644 - python3 - "$work/source" "$recipe" "$jobs" <<'MESA_BUILD_CONFIG'
+import json
+from pathlib import Path
+import sys
+print(json.dumps(dict(source=sys.argv[1], identity=sys.argv[2], jobs=int(sys.argv[3]),
+    options=(Path(sys.argv[1]).parent / 'mesa-options').read_text().splitlines())))
+MESA_BUILD_CONFIG
 GPU_BODY
 }
 
@@ -6752,7 +6907,12 @@ GPU_BODY
     cat <<'GPU_BODY'
 PROFILE
 }
-turnip_profile() {
+mesa_profile() {
+    # A retained prefix is authoritative even when --gpu keep has no driver argument.
+    set -- "$prefix"/share/vulkan/icd.d/*_icd.aarch64.json
+    [ "$#" = 1 ] && [ -f "$1" ] || { echo "Expected one private Mesa ICD in $prefix" >&2; exit 1; }
+    icd=${1##*/}
+    case "$icd" in freedreno_icd.aarch64.json|panfrost_icd.aarch64.json) ;; *) exit 1 ;; esac
     # Publish only an additional name. Do not replace an existing provider,
     # or change the libraries used by applications in a previous session.
     glx=$prefix/lib/libGLX_shrootkit.so.0
@@ -6761,11 +6921,12 @@ turnip_profile() {
     [ "$(readlink "$glx")" = libGLX_mesa.so.0 ] || { echo "Conflicting GLX provider: $glx" >&2; exit 1; }
     reset_profile || exit 1
     printf 'export MAGICDESK_MESA_PREFIX=%s\n' "$prefix" || exit 1
+    printf '_md_icd=%s\n' "$icd" || exit 1
     cat <<'PROFILE'
 export LD_LIBRARY_PATH="$MAGICDESK_MESA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 _md_gpu=$MAGICDESK_MESA_PREFIX
 GPU_BODY
-    turnip_environment
+    mesa_environment
     cat <<'GPU_BODY'
 # Thunk defaults are loaded before FEX's per-game overrides; never replace those.
 if [ -r /opt/magicdesk/fex-thunks.json ]; then
@@ -6805,29 +6966,24 @@ REFRESH
     graphics_profile
     graphics_consumers
     cat <<'REFRESH'
-    publish_config /etc/profile.d/magicdesk-graphics.sh preserve sh turnip_profile
+    publish_config /etc/profile.d/magicdesk-graphics.sh preserve sh mesa_profile
     refresh_flatpak --environment-only
 fi
 REFRESH
 }
 
 graphics_setup() {
+    [ "${1:-}" = inputs ] || mesa_inputs fhs
     graphics_build
     [ "${1:-}" != inputs ] || return 0
     graphics_consumers
     graphics_profile
-    turnip_admission
+    graphics_admission
     cat <<'GPU_BODY'
 candidate=$(mktemp "$profile.XXXXXXXX")
-if [ "$gpu" = turnip ]; then
-    turnip_profile > "$candidate"
-    if ! working_turnip "$work/vulkan-probe.log" /bin/sh -ec '. "$1"; exec vulkaninfo --summary' sh "$candidate"; then
-        [ "$automatic" = yes ] || {
-            echo 'No working Turnip GPU found; the graphics profile is unchanged.' >&2; exit 1;
-        }
-        echo 'Turnip could not initialize this GPU; selecting software rendering.'
-        gpu=software
-    fi
+if [ "$gpu" != software ]; then
+    mesa_profile > "$candidate"
+    admit_graphics "$work/vulkan-probe.log" /bin/sh -ec '. "$1"; exec vulkaninfo --summary' sh "$candidate"
 fi
 if [ "$gpu" = software ]; then
     reset_profile > "$candidate"
@@ -6862,9 +7018,9 @@ chmod 644 "$candidate"
 # Protected executables cannot rely on driver/library environment overrides.
 # Publish the same private stack through standard system loader discovery.
 (
-    vulkan_manifest=/etc/vulkan/icd.d/magicdesk-turnip.aarch64.json
+    vulkan_manifest=/etc/vulkan/icd.d/magicdesk.aarch64.json
     egl_manifest=/etc/glvnd/egl_vendor.d/10_magicdesk.json
-    if [ "$gpu" = turnip ]; then
+    if [ "$gpu" != software ]; then
         mkdir -p "${vulkan_manifest%/*}" "${egl_manifest%/*}"
         egl_stage=
         vulkan_stage=$(mktemp "$vulkan_manifest.XXXXXXXX")
@@ -6873,14 +7029,14 @@ chmod 644 "$candidate"
         trap 'exit 130' INT
         trap 'exit 143' TERM
         egl_stage=$(mktemp "$egl_manifest.XXXXXXXX")
-        python3 - "$prefix" "$vulkan_stage" "$egl_stage" <<'DRIVER_MANIFESTS'
+        python3 - "$prefix" "$icd" "$vulkan_stage" "$egl_stage" <<'DRIVER_MANIFESTS'
 import json
 from pathlib import Path
 import sys
 
 prefix = Path(sys.argv[1])
-for source, destination in zip(('vulkan/icd.d/freedreno_icd.aarch64.json',
-                                'glvnd/egl_vendor.d/50_mesa.json'), sys.argv[2:]):
+for source, destination in zip(('vulkan/icd.d/' + sys.argv[2],
+                                'glvnd/egl_vendor.d/50_mesa.json'), sys.argv[3:]):
     manifest = json.loads((prefix / 'share' / source).read_text())
     library = prefix / 'lib' / Path(manifest['ICD']['library_path']).name
     if not library.is_file():
@@ -6894,8 +7050,9 @@ DRIVER_MANIFESTS
     else
         rm -f "$vulkan_manifest" "$egl_manifest"
     fi
+    rm -f /etc/vulkan/icd.d/magicdesk-turnip.aarch64.json
     if [ -e /lib/ld-musl-aarch64.so.1 ] &&
-            { [ "$gpu" = turnip ] || [ -r /etc/magicdesk/mesa-prefix ]; }; then
+            { [ "$gpu" != software ] || [ -r /etc/magicdesk/mesa-prefix ]; }; then
         # musl retains pointers into the initial environment. Programs which
         # rewrite argv/environ (including Chromium's zygote) need system lookup
         # too, as do protected programs which cannot use LD_LIBRARY_PATH.
@@ -6907,7 +7064,7 @@ path = Path('/etc/ld-musl-aarch64.path')
 marker = Path('/etc/magicdesk/mesa-prefix')
 previous_prefix = marker.read_text().strip() if marker.is_file() else ''
 previous = previous_prefix + '/lib' if previous_prefix else None
-selected = sys.argv[2] + '/lib' if sys.argv[1] == 'turnip' else None
+selected = sys.argv[2] + '/lib' if sys.argv[1] != 'software' else None
 contents = path.read_text() if path.exists() else '/lib:/usr/local/lib:/usr/lib'
 paths = [item for item in contents.replace(':', '\n').split('\n')
          if item and item not in (previous, selected)]
@@ -6921,10 +7078,15 @@ MUSL_GRAPHICS_PATH
 # leave discovery off, but must never advertise it for a software profile.
 rm -f /etc/shroot/render-node
 mv -fT -- "$candidate" "$profile"
-if [ "$gpu" = turnip ]; then
-    mkdir -p /etc/shroot
+if [ "$gpu" != software ]; then
+GPU_BODY
+    graphics_build_record
+    cat <<'GPU_BODY'
     publish_config /etc/magicdesk/mesa-prefix 644 - printf '%s\n' "$prefix"
-    publish_config /etc/shroot/render-node 644 - printf 'turnip-completion-v1\n'
+    if [ "$gpu" = turnip ]; then
+        mkdir -p /etc/shroot
+        publish_config /etc/shroot/render-node 644 - printf 'turnip-completion-v1\n'
+    fi
     mkdir -p /usr/share/flatpak/triggers
     cat > /usr/share/flatpak/triggers/magicdesk-gl.trigger <<'TRIGGER'
 #!/bin/sh
@@ -6932,7 +7094,7 @@ exec /usr/local/bin/magicdesk-flatpak-gl "$1"
 TRIGGER
     chmod 755 /usr/share/flatpak/triggers/magicdesk-gl.trigger
 else
-    rm -f /etc/magicdesk/mesa-prefix
+    rm -f /etc/magicdesk/mesa-prefix /etc/magicdesk/mesa-build.json
 fi
 refresh_flatpak
 printf 'Graphics profile activated for new launches: %s\n' "$gpu"
@@ -7304,7 +7466,7 @@ let
   settings = builtins.fromJSON (builtins.readFile settingsFile.path);
   selected = name: builtins.elem name settings.desktops;
   graphical = settings.desktops != [];
-  turnip = settings.gpu == "turnip";
+  privateMesa = builtins.elem settings.gpu [ "turnip" "panvk" ];
   plasmaOpenGLOnly = lib.versionAtLeast pkgs.kdePackages.kwin.version "6.8";
   init = pkgs.runCommand "shrootkit-init" {} ''
     mkdir -p $out/bin
@@ -7314,13 +7476,13 @@ let
     ln -s shrootkit-init $out/bin/magicdesk-init
   '';
   tools = pkgs.runCommand "magicdesk-session-tools" {
-    nativeBuildInputs = [ pkgs.bash pkgs.python3 ] ++ lib.optional turnip pkgs.stdenv.cc;
+    nativeBuildInputs = [ pkgs.bash pkgs.python3 ] ++ lib.optional privateMesa pkgs.stdenv.cc;
   } ''
     mkdir -p $out/bin $out/libexec
     cp ${./magicdesk-files/magicdesk-desktop-session} $out/bin/magicdesk-desktop-session
     cp ${./magicdesk-files/magicdesk-audio-session} $out/bin/magicdesk-audio-session
     cp ${./magicdesk-files/magicdesk-flatpak-gl} $out/bin/magicdesk-flatpak-gl
-    ${lib.optionalString turnip ''
+    ${lib.optionalString privateMesa ''
       cc -O2 -shared -fPIC -nostdlib ${./magicdesk-files/mesa-probe.c} -o $out/libexec/magicdesk-mesa-probe
     ''}
     chmod +x $out/bin/*
@@ -7357,17 +7519,18 @@ let
       exec ${tools}/bin/magicdesk-flatpak-gl "$@"
     ''} $out/magicdesk-gl.trigger
   '';
-  mesa = if turnip then pkgs.callPackage ./magicdesk-mesa.nix {} else pkgs.mesa;
+  mesa = if privateMesa then pkgs.callPackage ./magicdesk-mesa.nix { inherit (settings) gpu; } else pkgs.mesa;
   glxProvider = pkgs.linkFarm "shrootkit-glx" [
     { name = "lib/libGLX_shrootkit.so.0"; path = "${mesa}/lib/libGLX_mesa.so.0"; }
   ];
   graphicsProfile = pkgs.writeText "magicdesk-graphics.sh" (builtins.readFile ./magicdesk-files/graphics-profile-reset.sh + ''
-    export MAGICDESK_GRAPHICS_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libglvnd pkgs.vulkan-loader mesa ]}${lib.optionalString turnip ":${glxProvider}/lib"}
+    export MAGICDESK_GRAPHICS_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libglvnd pkgs.vulkan-loader mesa ]}${lib.optionalString privateMesa ":${glxProvider}/lib"}
     export LD_LIBRARY_PATH=$MAGICDESK_GRAPHICS_LIBRARY_PATH''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-  '' + (if turnip then ''
+  '' + (if privateMesa then ''
     export MAGICDESK_MESA_PREFIX=${mesa}
     _md_gpu=$MAGICDESK_MESA_PREFIX
-  '' + builtins.readFile ./magicdesk-files/turnip-environment.sh else ''
+    _md_icd=${if settings.gpu == "panvk" then "panfrost" else "freedreno"}_icd.aarch64.json
+  '' + builtins.readFile ./magicdesk-files/mesa-environment.sh else ''
     export LIBGL_DRIVERS_PATH=${mesa}/lib/dri
     export __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
     export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
@@ -7436,8 +7599,8 @@ in {
     ++ lib.optional (selected "plasma" && !plasmaOpenGLOnly)
       (desktop "plasma-x11" "Plasma Desktop (x11)" "x11" "kde");
   services.desktopManager.plasma6.enable = selected "plasma";
-  system.build = lib.optionalAttrs turnip {
-    magicdeskTurnipProbe = pkgs.writeShellScript "probe-turnip" ''
+  system.build = lib.optionalAttrs privateMesa {
+    magicdeskGpuProbe = pkgs.writeShellScript "probe-mesa" ''
       set -eu
       . ${graphicsProfile}
       exec ${pkgs.vulkan-tools}/bin/vulkaninfo --summary
@@ -7502,14 +7665,15 @@ in {
       [autolaunch]
       path=${pkgs.writeShellScript "magicdesk-desktop-ready" "exec ${tools}/bin/magicdesk-desktop-session --ready"}
     '';
-  } // lib.optionalAttrs (selected "plasma" && (turnip || plasmaOpenGLOnly)) {
+  } // lib.optionalAttrs (selected "plasma" && (privateMesa || plasmaOpenGLOnly)) {
     "magicdesk/plasma-kwin.sh".text = ''
       kwin_prefix=${kwin}
       kwin_software_opengl=${if plasmaOpenGLOnly then "yes" else "no"}
     '';
-  } // lib.optionalAttrs turnip {
-    "shroot/render-node".text = "turnip-completion-v1\n";
+  } // lib.optionalAttrs privateMesa {
     "magicdesk/mesa-prefix".text = "${mesa}\n";
+  } // lib.optionalAttrs (settings.gpu == "turnip") {
+    "shroot/render-node".text = "turnip-completion-v1\n";
   });
   # Stable XDG entry points for discovery without evaluating a login shell.
   system.activationScripts.magicdesk = lib.mkIf graphical {
@@ -7564,7 +7728,7 @@ mkdir -p /run /tmp /var/tmp
 devices=$(mktemp -d /tmp/magicdesk-dev.XXXXXXXX)
 mount --rbind /dev "$devices"
 mount -t tmpfs -o mode=755 tmpfs /dev
-for node in null zero full random urandom tty fuse kgsl-3d0 dma_heap dri net; do
+for node in null zero full random urandom tty fuse kgsl-3d0 mali0 dma_heap dri net; do
     if [ -d "$devices/$node" ]; then mkdir -p "/dev/$node"
     elif [ -e "$devices/$node" ]; then touch "/dev/$node"
     else continue
@@ -7661,7 +7825,9 @@ nixos_setup() (
     nixos_release "$1"
     nixos_environment
     printf 'image_channel=/nix/store/%s\nimage_release=%s\n' "$image_channel" "$1"
-    turnip_admission
+    graphics_selection
+    graphics_admission
+    mesa_inputs
     config_publication
     plasma_defaults
     cat <<'NIXOS_SETUP'
@@ -7688,16 +7854,7 @@ gui=$1; protocol=$2; locale_name=$3; zone=$4; new_user=$5; fonts=$6; cache=$7; e
 shift 9
 jobs=$1
 configure_new_plasma "$system/sw/share/applications"
-requested_gpu=$gpu
-if [ "$gpu" = auto ]; then
-    gpu=software
-    if [ -c /dev/kgsl-3d0 ] && [ -r /dev/kgsl-3d0 ] && [ -w /dev/kgsl-3d0 ]; then gpu=turnip; fi
-fi
-if [ "$gpu" = turnip ]; then
-    [ -c /dev/kgsl-3d0 ] && [ -r /dev/kgsl-3d0 ] && [ -w /dev/kgsl-3d0 ] || {
-        echo 'Turnip requires access to /dev/kgsl-3d0; the system generation is unchanged.' >&2; exit 1;
-    }
-fi
+select_graphics
 cd /etc/nixos
 # CLI values were validated before import; package names are attributes, not code.
 package_list=
@@ -7764,11 +7921,11 @@ NIXOS_SETUP
     graphics_profile_reset
     cat <<'NIXOS_SETUP'
 NIXOS_GRAPHICS_RESET
-cat > magicdesk-files/turnip-environment.sh <<'NIXOS_TURNIP_ENV'
+cat > magicdesk-files/mesa-environment.sh <<'NIXOS_MESA_ENV'
 NIXOS_SETUP
-    turnip_environment
+    mesa_environment
     cat <<'NIXOS_SETUP'
-NIXOS_TURNIP_ENV
+NIXOS_MESA_ENV
 cat > magicdesk-files/mesa-probe.c <<'NIXOS_MESA_PROBE'
 NIXOS_SETUP
     mesa_probe_source
@@ -7779,7 +7936,7 @@ NIXOS_SETUP
     mesa_cache_support
     cat <<'NIXOS_SETUP'
 NIXOS_MESA_CACHE
-if [ "$gpu" = turnip ] || { [ "$gpu" = keep ] && [ -r /etc/magicdesk/mesa-prefix ]; }; then
+if [ "$gpu" = turnip ] || [ "$gpu" = panvk ] || { [ "$gpu" = keep ] && [ -r /etc/magicdesk/mesa-prefix ]; }; then
     . ./magicdesk-files/mesa-cache.sh
     if getent group nixbld >/dev/null; then
         install -d -m 2770 -g nixbld "$mesa_cache"
@@ -7787,16 +7944,14 @@ if [ "$gpu" = turnip ] || { [ "$gpu" = keep ] && [ -r /etc/magicdesk/mesa-prefix
         install -d -m 0700 "$mesa_cache"
     fi
 fi
-cat > magicdesk-files/mesa-options <<'NIXOS_MESA_OPTIONS'
-NIXOS_SETUP
-    mesa_options
-    cat <<'NIXOS_SETUP'
-NIXOS_MESA_OPTIONS
-cat > magicdesk-files/mesa.patch <<'NIXOS_MESA_PATCH'
-NIXOS_SETUP
-    mesa_patch
-    cat <<'NIXOS_SETUP'
-NIXOS_MESA_PATCH
+# A retained generation must keep its own inputs when probing another driver.
+for driver in turnip panvk; do
+    inputs=magicdesk-files/$driver
+    mkdir -p "$inputs"
+    "mesa_$driver" "$inputs"
+    printf '{ version = "%s"; url = "%s"; sha256 = "%s"; protocols = { version = "%s"; sha256 = "%s"; }; }\n' \
+        "$version" "$archive_url" "$archive_sha" "$protocols_version" "$protocols_sha" > "$inputs/source.nix"
+done
 cat > magicdesk-files/weston-nested.patch <<'NIXOS_WESTON_PATCH'
 NIXOS_SETUP
     weston_nested_patch
@@ -7812,17 +7967,15 @@ NIXOS_SETUP
     kwin_patch "$plasma_version"
     cat <<'NIXOS_SETUP'
 NIXOS_KWIN_PATCH
-NIXOS_SETUP
-    mesa_source
-    cat <<'NIXOS_SETUP'
-printf '{ version = "%s"; sha256 = "%s"; protocols = { version = "%s"; sha256 = "%s"; }; }\n' \
-    "$version" "$archive_sha" "$protocols_version" "$protocols_sha" > magicdesk-files/mesa-source.nix
 cat > magicdesk-mesa.nix <<'NIXOS_MESA'
-{ lib, stdenv, ccacheStdenv, fetchurl, meson, ninja, pkg-config, bison, flex, python3,
+{ gpu, lib, stdenv, ccacheStdenv, fetchurl, meson, ninja, pkg-config, bison, flex, python3,
+  llvmPackages, spirv-tools, spirv-llvm-translator,
   libdrm, expat, zstd, zlib, elfutils, wayland, wayland-protocols, wayland-scanner,
   libglvnd, vulkan-headers, glslang, libx11, libxext, libxfixes, libxxf86vm,
   libxrandr, libxshmfence, libxcb }:
-let source = import ./magicdesk-files/mesa-source.nix;
+let inputs = ./magicdesk-files + "/${gpu}";
+    source = import (inputs + "/source.nix");
+    panvk = gpu == "panvk";
     protocols = if lib.versionAtLeast wayland-protocols.version source.protocols.version then wayland-protocols
       else stdenv.mkDerivation {
         pname = "magicdesk-wayland-protocols";
@@ -7839,13 +7992,23 @@ in ccacheStdenv.mkDerivation {
   inherit (source) version;
   # Keep GCC's reproducible-build seed independent of the publication path.
   NIX_OUTPATH_USED_AS_RANDOM_SEED = builtins.hashString "sha256" "mesa-${stdenv.hostPlatform.config}";
-  src = fetchurl { url = "https://archive.mesa3d.org/mesa-${source.version}.tar.xz"; inherit (source) sha256; };
-  patches = [ ./magicdesk-files/mesa.patch ];
+  src = fetchurl {
+    name = "mesa-${source.version}." + (if panvk then "tar.gz" else "tar.xz");
+    inherit (source) url sha256;
+  };
+  patches = [ (inputs + "/mesa.patch") ];
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = ''
+    ${lib.optionalString panvk ''
+      # Nix installs Clang's libraries separately from LLVM.
+      substituteInPlace meson.build --replace-fail \
+        "llvm_libdir = dep_llvm.get_variable(cmake : 'LLVM_LIBRARY_DIR', configtool: 'libdir')" \
+        "llvm_libdir = '${lib.getLib llvmPackages.clang-unwrapped}/lib'"
+    ''}
     patchShebangs --build .
   '';
   preConfigure = ''
+    ${lib.optionalString panvk ''export PATH=${lib.getDev llvmPackages.libllvm}/bin:$PATH''}
     source ${./magicdesk-files/mesa-cache.sh}
     if test -d "$mesa_cache" && test -w "$mesa_cache"; then
       mesa_cache_environment "$NIX_BUILD_TOP"
@@ -7858,9 +8021,10 @@ in ccacheStdenv.mkDerivation {
   nativeBuildInputs = [ meson ninja pkg-config bison flex wayland-scanner
     (python3.withPackages (p: [ p.mako p.pyyaml p.ply p.packaging ])) ];
   buildInputs = [ libdrm expat zstd zlib elfutils wayland protocols libglvnd
-    vulkan-headers glslang libx11 libxext libxfixes libxxf86vm libxrandr libxshmfence libxcb ];
+    vulkan-headers glslang libx11 libxext libxfixes libxxf86vm libxrandr libxshmfence libxcb ]
+    ++ lib.optionals panvk [ llvmPackages.libllvm llvmPackages.clang-unwrapped spirv-tools spirv-llvm-translator ];
   mesonFlags = lib.filter (value: value != "")
-    (lib.splitString "\n" (builtins.readFile ./magicdesk-files/mesa-options)) ++ [
+    (lib.splitString "\n" (builtins.readFile (inputs + "/mesa-options"))) ++ [
       "-Dc_link_args=-Wl,-rpath,$ORIGIN:$ORIGIN/.."
       "-Dcpp_link_args=-Wl,-rpath,$ORIGIN:$ORIGIN/.."
       "-Dgbm-backends-path=$ORIGIN/gbm"
@@ -7902,16 +8066,12 @@ echo 'Building the NixOS system generation (packages and selected graphics)...'
 # retains sandboxing; activation and later user builds do not inherit overrides.
 # Only this rebuild sees the candidate. Ordinary rebuilds and retries use the last success.
 set -- --option sandbox false --option filter-syscalls false
-if [ "$gpu" = turnip ]; then
+if [ "$gpu" = turnip ] || [ "$gpu" = panvk ]; then
     # Build failure is not evidence that the device needs software rendering.
-    nix-build '<nixpkgs/nixos>' -A config.system.build.magicdeskTurnipProbe -o "$settings.probe" \
+    nix-build '<nixpkgs/nixos>' -A config.system.build.magicdeskGpuProbe -o "$settings.probe" \
         -I "magicdesk-installer-settings=$settings" --max-jobs 1 --cores "$jobs" "$@"
-    if ! working_turnip "$settings.log" "$settings.probe"; then
-        [ "$requested_gpu" = auto ] || { echo 'No working Turnip GPU; generation unchanged.' >&2; exit 1; }
-        echo 'Turnip could not initialize this GPU; selecting software rendering.'
-        gpu=software
-        write_settings
-    fi
+    admit_graphics "$settings.log" "$settings.probe"
+    if [ "$gpu" = software ]; then write_settings; fi
 fi
 nixos-rebuild boot --no-reexec -I "magicdesk-installer-settings=$settings" --max-jobs 1 --cores "$jobs" \
     "$@"
@@ -7994,7 +8154,7 @@ for device in null zero full random urandom tty; do
 done
 # Keep launch-provided FUSE, graphics and packet devices in every init scenario.
 # Never expose arbitrary Android devices through the private /dev mount.
-for node in kmsg fuse kgsl-3d0 dma_heap dri net; do
+for node in kmsg fuse kgsl-3d0 mali0 dma_heap dri net; do
     if [ -d /run/md-host-dev/$node ]; then mkdir -p /dev/$node
     elif [ -e /run/md-host-dev/$node ]; then touch /dev/$node
     else continue
@@ -9359,7 +9519,8 @@ gui_notice() {
     [ "$gui" != gnome ] || printf 'GNOME Shell (development kit): in Launch options enable Start system services for the Linux system bus. This is a nested shell, not a GDM login.\n'
 }
 uses_build_jobs() {
-    [ "$gpu" = turnip ] || [ "$gpu" = auto ] || [ "$gui" = weston ] || [ "$gui" = plasma ]
+    case "$gpu" in turnip|panvk|auto) return 0 ;; esac
+    [ "$gui" = weston ] || [ "$gui" = plasma ]
 }
 admin_exec() (
     admin_target=$1
@@ -9421,8 +9582,17 @@ finish() {
     fi
     exit "$status"
 }
-if [ "$#" = 1 ] && [ "$1" = --print-mesa-patch ]; then mesa_patch; exit 0; fi
-if [ "$#" = 1 ] && [ "$1" = --print-mesa-source ]; then mesa_source; exit 0; fi
+case ${1:-} in
+    --print-mesa-patch|--print-mesa-source|--print-mesa-options)
+        [ "$#" -le 2 ] || fail 'Expected one Mesa driver.'
+        case ${2:-turnip} in turnip|panvk) ;; *) fail 'Expected turnip or panvk.' ;; esac
+        case "$1" in
+            --print-mesa-patch) mesa_patch "${2:-turnip}" ;;
+            --print-mesa-source) mesa_source "${2:-turnip}" ;;
+            --print-mesa-options) mesa_options "${2:-turnip}" ;;
+        esac
+        exit 0 ;;
+esac
 if [ "$#" = 1 ] && [ "$1" = --print-flatpak-gl-helper ]; then flatpak_gl_helper; exit 0; fi
 if [ "$#" = 1 ] && [ "$1" = --print-snap-gpu-helper ]; then snap_gpu_helper; exit 0; fi
 if [ "$#" = 1 ] && [ "$1" = --print-system-setup ]; then system_setup; exit 0; fi
@@ -9577,7 +9747,7 @@ if [ "$yes" = no ]; then
         ask "GUI: $gui_prompt" "$default_gui"; gui=$answer
     fi
     if [ -z "$gpu" ]; then
-        ask 'Graphics: keep/software/auto/turnip (Adreno KGSL; builds Mesa)' "$default_gpu"; gpu=$answer
+        ask 'Graphics: keep/software/auto/turnip (Adreno)/panvk (Mali)' "$default_gpu"; gpu=$answer
     fi
     if uses_build_jobs && [ -z "$jobs" ]; then
         ask_recipe_setting 'Compiler jobs for Mesa/KWin/Weston (1-8)' 4; jobs=$answer
@@ -9622,7 +9792,7 @@ dns=${dns:-system}
 [ "$resume" = yes ] || validate_name "$name"
 case "$gui" in none|apps|xfce|weston|plasma|gnome|keep) ;; *) fail 'Invalid GUI profile.' ;; esac
 case "$protocol" in ''|both|x11|wayland) ;; *) fail 'Protocol must be both, x11 or wayland.' ;; esac
-case "$gpu" in keep|software|turnip|auto) ;; *) fail 'GPU must be keep, software, auto or turnip.' ;; esac
+case "$gpu" in keep|software|turnip|panvk|auto) ;; *) fail 'GPU must be keep, software, auto, turnip or panvk.' ;; esac
 case "$jobs" in ''|[1-8]) ;; *) fail 'Jobs must be between 1 and 8.' ;; esac
 case "$locale_name" in
     keep|C.UTF-8) ;;
@@ -9877,6 +10047,6 @@ if [ -n "$new_user" ]; then printf 'User console: shroot login %s --user %s\n' "
 printf 'Folder attachment: shroot login %s --bind /sdcard/Download /mnt\n' "$name"
 printf 'Optional Android command access: shroot login %s --magicdesk\n' "$name"
 printf 'Backup (close its applications first): shroot backup %s /sdcard/Download/%s.tar.zst\n' "$name" "$name"
-if [ "$gpu" = turnip ]; then
+if [ "$gpu" = turnip ] || [ "$gpu" = panvk ]; then
     printf 'Software fallback: sh ~/shrootkit --name %s --resume --gpu software\n' "$name"
 fi

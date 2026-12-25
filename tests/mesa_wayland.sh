@@ -1,6 +1,11 @@
 #!/bin/sh
-# Run in a Turnip guest with Weston 14+, wayland-info and Vulkan Tools.
+# Run with private Mesa, Weston 14+, wayland-info and Vulkan Tools.
 set -eu
+case "${1:-turnip}" in
+    turnip) renderer=turnip ;;
+    panvk) renderer='panvk|mali|immortalis' ;;
+    *) echo 'Expected turnip or panvk' >&2; exit 2 ;;
+esac
 ulimit -c 0
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY LIBGL_KOPPER_DISABLE
 runtime=$(mktemp -d)
@@ -25,7 +30,7 @@ desktop='
 timeout 30 weston --backend=headless --renderer=pixman --shell=kiosk-shell.so \
     --no-config --width=480 --height=360 --socket=parent -- sh -ec "$desktop" sh "$cube" \
     2>"$runtime/log" || { tail -40 "$runtime/log"; exit 1; }
-if ! test -f "$runtime/cube-done" || ! grep -i 'GL renderer: zink.*turnip' "$runtime/log" ||
+if ! test -f "$runtime/cube-done" || ! grep -Ei "GL renderer: zink.*($renderer)" "$runtime/log" ||
    ! grep -q 'mesa vk display queue.*wl_surface.*attach(wl_buffer' "$runtime/log"; then
     tail -40 "$runtime/log"
     exit 1

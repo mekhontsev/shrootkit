@@ -51,16 +51,37 @@ For display and audio in MagicDesk, see [Linux in MagicDesk](https://github.com/
 
 ## Graphics profiles
 
-On supported Adreno devices, `--gpu turnip` builds a private Mesa stack.
-OpenGL applications use Zink over Vulkan. The profile selects its own GLX
-provider so a program that searches system libraries first still loads the
-matching Mesa driver. An explicit GLX vendor override takes precedence.
+Choose a private Mesa stack with `--gpu turnip` for Adreno (KGSL) or
+`--gpu panvk` for Mali (Kbase). Both use Zink for OpenGL over Vulkan.
+`--gpu auto` checks access to `/dev/kgsl-3d0` and then `/dev/mali0` inside
+the guest. It selects software rendering if neither device is accessible
+or the candidate fails Vulkan enumeration. An explicit driver request
+instead fails without switching the profile. Download and build errors
+are reported in both modes.
 
-On Wayland, Vulkan and Zink prefer DMA-BUF. If the compositor does not offer
-`linux-dmabuf` v3 or newer, they can present GPU-rendered frames through
-`wl_shm` instead. To rebuild an existing Turnip installation with a new
-Mesa patch, run `sh ~/shrootkit --name work --resume --gpu turnip` using
-your environment name and the updated installer.
+Turnip uses upstream Mesa. PanVK uses a [pinned Linux port](https://github.com/lfdevs/mesa-for-android-container/tree/6b21d7dc74f9a04e69988893798819385b6f914c)
+of [PanVK for Kbase](https://github.com/zenithblue-oss/panvk-kbase-android).
+ShrootKit verifies the source archive and builds it inside the distribution
+with LLVM, Clang and the matching SPIR-V translator. The ARM64 build and
+driver loading have been checked on Arch; rendering on Mali remains unverified.
+Use `--print-mesa-source panvk`, `--print-mesa-options panvk` or
+`--print-mesa-patch panvk` to inspect the inputs. Omit the driver for Turnip.
+
+Each profile selects its own GLX provider so programs that search system
+libraries first still load the matching Mesa driver. An explicit GLX vendor
+override takes precedence.
+
+On Wayland, Turnip prefers DMA-BUF. If the compositor does not offer
+`linux-dmabuf` v3 or newer, it can present GPU-rendered frames through
+`wl_shm` instead. PanVK on Kbase uses shared-memory presentation by default.
+
+To update an existing environment, replace `work` with its name and run
+the command for your GPU:
+
+```sh
+sh ~/shrootkit --name work --resume --gpu turnip  # Adreno
+sh ~/shrootkit --name work --resume --gpu panvk   # Mali
+```
 
 Use `--resume --gpu keep` to refresh the launch profile without changing the
 renderer. This reuses the installed private Mesa build. NixOS manages graphics
@@ -149,8 +170,9 @@ python3 -m unittest discover -s tests
 The tests exercise the installer and the scripts it runs inside the guest,
 without installing a distribution.
 
-For live Wayland presentation, run `sh tests/mesa_wayland.sh` inside a
-Turnip guest with its graphics profile active, Weston 14+, `wayland-info`
+For live Wayland presentation, run `sh tests/mesa_wayland.sh turnip` or
+`sh tests/mesa_wayland.sh panvk` inside the guest with the corresponding
+graphics profile active, Weston 14+, `wayland-info`
 and `vkcube` with Wayland support. It runs a Vulkan client inside a Zink
 desktop whose parent accepts only shared-memory buffers. No Android window
 or external monitor is needed.

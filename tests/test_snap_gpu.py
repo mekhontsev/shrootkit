@@ -52,6 +52,20 @@ class SnapGPUTest(unittest.TestCase):
         self.assertEqual(icd['ICD']['library_path'], 'libvulkan_freedreno.so')
         self.assertNotIn(str(self.prefix), (self.root / self.gpu.mangler).read_text())
 
+    def test_panvk_bundle_and_mangler_agree_on_the_driver(self):
+        icds = self.prefix / 'share/vulkan/icd.d'
+        (icds / 'freedreno_icd.aarch64.json').unlink()
+        library = self.prefix / 'lib/libvulkan_panfrost.so'
+        (self.prefix / 'lib/libvulkan_freedreno.so').rename(library)
+        (icds / 'panfrost_icd.aarch64.json').write_text(json.dumps({'ICD': {'library_path': str(library)}}))
+        self.helper.stage_bundle(self.gpu, self.prefix, self.root, '123')
+        path = 'share/vulkan/icd.d/panfrost_icd.aarch64.json'
+        self.assertEqual(json.loads((self.root / path).read_text())['ICD']['library_path'], library.name)
+        selected = subprocess.check_output(
+            ['sh', '-ec', '. "$1"; printf "%s" "$VK_DRIVER_FILES"', 'consumer', str(self.root / self.gpu.mangler)],
+            env=dict(os.environ, COMPONENT_PATH=str(self.root)), text=True, timeout=5)
+        self.assertEqual(Path(selected), self.root / path)
+
     def test_missing_icd_library_is_rejected(self):
         (self.prefix / 'lib/libvulkan_freedreno.so').unlink()
         with self.assertRaisesRegex(ValueError, 'Missing Mesa'):

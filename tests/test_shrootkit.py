@@ -145,7 +145,7 @@ if stage in ("exec", "login"):
         print(f"{distro}:{version}")
     if stage == "setup":
         payload = sys.stdin.read()
-        if args[-3] in ("turnip", "software", "auto"):
+        if args[-3] in ("turnip", "panvk", "software", "auto"):
             stage = "graphics"
         if "work=/var/cache/magicdesk/kwin/" in payload:
             stage = "kwin"
@@ -356,7 +356,8 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                     with self.subTest(recipe=suffix, family=family, phase=phase):
                         result = subprocess.run(['sh', '-c', fragment], capture_output=True,
                                                 text=True, timeout=5,
-                                                env={**os.environ, 'family': family, 'ID': 'debian', 'build_phase': phase})
+                                                env={**os.environ, 'family': family, 'ID': 'debian',
+                                                     'gpu': 'turnip', 'build_phase': phase})
                         self.assertEqual(0, result.returncode, result.stderr)
                         self.assertEqual(expected, result.stdout)
 
@@ -417,7 +418,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
                 extracted = subprocess.run(['sh', '-ec', command], cwd=work,
                                            env=environment, capture_output=True, text=True, timeout=10)
                 self.assertEqual(0, extracted.returncode, extracted.stderr)
-                root = work / 'unpack/fixture'
+                root = work / ('unpack' if name == 'mesa' else 'unpack/fixture')
                 self.assertEqual(body, (root / 'configure').read_bytes())
                 self.assertEqual(os.getuid(), (root / 'configure').stat().st_uid)
                 self.assertTrue(os.access(root / 'configure', os.X_OK))
@@ -1756,7 +1757,7 @@ packages ninja meson pkgconf
                 selection.parent.mkdir(exist_ok=True)
                 selection.write_text('turnip\n')
                 package_log.write_text('')
-                result = subprocess.run(['sh', '-c', payload, 'graphics', 'software', '1', 'fixture'],
+                result = subprocess.run(['sh', '-s', '--', 'software', '1', 'fixture'], input=payload,
                                         env=dict(self.environment, TEST_PROBE=outcome, XDG_DATA_HOME=str(root / 'user')),
                                         capture_output=True, text=True, timeout=5)
                 if outcome != 'pass':
@@ -2063,7 +2064,7 @@ packages ninja meson pkgconf
         self.assertIn('5cc450a6e41105c8c49929b72550b331237f96aafb294690f4707bdc5f776848', kwin)
         self.assertIn('m_presentationBuffer = m_backend->backend()->importBuffer', kwin)
         self.assertNotIn('bool WaylandCompositor::createRenderer()', kwin)
-        self.assertIn('KGSL is unavailable', Path(str(self.payload) + '.gpu').read_text())
+        self.assertIn('No accessible KGSL or Mali Kbase device', Path(str(self.payload) + '.gpu').read_text())
         self.assertIn('search for Plasma Desktop', result.stdout)
         self.assertNotIn('Individual apps:', result.stdout)
         self.assertEqual(0, subprocess.run(['sh', '-n'], input=kwin, text=True).returncode)
@@ -2744,7 +2745,7 @@ sys.exit(int(os.environ['BUILD_STATUS']))
 
     def test_nixos_gpu_auto_falls_back_only_on_driver_rejection(self):
         setup = self.run_script('--print-nixos-setup').stdout
-        probe = setup[setup.index('working_turnip()'):setup.index('\n)\n', setup.index('working_turnip()')) + 3]
+        probe = setup[setup.index('working_gpu()'):setup.index('\n}\n', setup.index('admit_graphics()')) + 3]
         selection = setup[setup.index('set -- --option sandbox false'):setup.index('\nnixos-rebuild boot')]
         builder = self.directory / 'nix-build'
         builder.write_text('#!/bin/sh\nexit "$build_status"\n')
@@ -2763,7 +2764,7 @@ write_settings() { echo "$gpu" > "$settings"; }
             with self.subTest(mode=mode, build=build, driver=driver, status=status):
                 settings.write_text('turnip\n')
                 result = subprocess.run(['sh', '-eu', '-c', body], capture_output=True, text=True,
-                                        env=dict(self.environment, gpu='turnip', jobs='1', requested_gpu=mode,
+                                        env=dict(self.environment, gpu='turnip', jobs='1', automatic='yes' if mode == 'auto' else 'no',
                                                  settings=str(settings), driver=driver, build_status=str(build),
                                                  probe_status=str(status)))
                 self.assertEqual(expected is not None, result.returncode == 0, result.stderr)
@@ -2817,15 +2818,15 @@ write_settings() { echo "$gpu" > "$settings"; }
         setup = self.run_script('--print-nixos-setup').stdout
         self.assertIn(self.run_script('--print-flatpak-gl-helper').stdout.strip(), setup)
         self.assertIn('${./magicdesk-files/mesa-probe.c}', module)
-        self.assertIn('++ lib.optional turnip pkgs.stdenv.cc;', module)
-        self.assertIn('${lib.optionalString turnip', module)
+        self.assertIn('++ lib.optional privateMesa pkgs.stdenv.cc;', module)
+        self.assertIn('${lib.optionalString privateMesa', module)
         self.assertIn('${pkgs.bubblewrap}/bin/bwrap', module)
         self.assertIn('${config.services.flatpak.package}/share/flatpak/triggers/.', module)
         self.assertIn('systemd.services.flatpak-system-helper.environment = lib.mkIf', module)
         self.assertIn('environment.sessionVariables = lib.mkIf', module)
         self.assertIn('export FLATPAK_TRIGGERSDIR=${flatpakTriggers}', module)
         self.assertIn('graphical && config.services.flatpak.enable', module)
-        self.assertNotIn('graphical && turnip && config.services.flatpak.enable', module)
+        self.assertNotIn('graphical && privateMesa && config.services.flatpak.enable', module)
         self.assertNotIn('flatpak.overrideAttrs', module)
         self.assertIn('index=$1/exports/share/icons/hicolor/index.theme', module)
         self.assertIn('test -f "$index" && ! test -L "$index"', module)
@@ -2841,12 +2842,12 @@ write_settings() { echo "$gpu" > "$settings"; }
         setup = self.run_script('--print-nixos-setup').stdout
         exported = setup.split("<<'NIXOS_GRAPHICS_RESET'\n", 1)[1].split('\nNIXOS_GRAPHICS_RESET\n', 1)[0]
         self.assertEqual(reset, exported)
-        turnip = setup.split("<<'NIXOS_TURNIP_ENV'\n", 1)[1].split('\nNIXOS_TURNIP_ENV\n', 1)[0]
+        turnip = setup.split("<<'NIXOS_MESA_ENV'\n", 1)[1].split('\nNIXOS_MESA_ENV\n', 1)[0]
         self.assertIn(turnip, graphics)
         self.assertIn('__GLX_VENDOR_LIBRARY_NAME', turnip)
         module = self.run_script('--print-nixos-module').stdout
         self.assertIn('builtins.readFile ./magicdesk-files/graphics-profile-reset.sh', module)
-        self.assertIn('builtins.readFile ./magicdesk-files/turnip-environment.sh', module)
+        self.assertIn('builtins.readFile ./magicdesk-files/mesa-environment.sh', module)
         self.assertIn('name = "lib/libGLX_shrootkit.so.0"; path = "${mesa}/lib/libGLX_mesa.so.0"', module)
         self.assertIn('export MAGICDESK_GRAPHICS_LIBRARY_PATH=${lib.makeLibraryPath', module)
         environment = dict(self.environment,
@@ -3388,7 +3389,7 @@ write_settings() { echo "$gpu" > "$settings"; }
 
     def test_gpu_recipe_is_fingerprinted_and_independent_of_parallelism(self):
         import hashlib
-        for gpu, jobs in [("turnip", "2"), ("turnip", "4"), ("software", "2")]:
+        for gpu, jobs in [("turnip", "2"), ("turnip", "4"), ("panvk", "2"), ("software", "2")]:
             with self.subTest(gpu=gpu, jobs=jobs):
                 self.log.unlink(missing_ok=True)
                 result = self.run_script("--yes", "--name", "debian", "--resume", "--gpu", gpu, "--jobs", jobs)
@@ -3396,7 +3397,8 @@ write_settings() { echo "$gpu" > "$settings"; }
                 payload = Path(str(self.payload) + ".gpu")
                 build, marker, _ = payload.read_bytes().partition(b'publish_config /usr/local/bin/magicdesk-flatpak-gl ')
                 self.assertTrue(marker)
-                digest = hashlib.sha256(build).hexdigest()
+                common = build[build.index(b'publish_config() ('):]
+                digest = hashlib.sha256(common).hexdigest()
                 stages = [c for c in self.calls() if '-s' in c and c[-3] == gpu]
                 self.assertEqual(2, len(stages))
                 for call in stages:
@@ -3414,7 +3416,13 @@ write_settings() { echo "$gpu" > "$settings"; }
             result = self.run_script('--yes', '--name', 'debian', '--resume', '--gpu', 'turnip')
             self.assertEqual(result.returncode, 0, result.stderr)
             digest = next(c[-1] for c in self.calls() if '-s' in c and c[-3] == 'turnip')
-            return digest, Path(str(self.payload) + '.gpu').read_text()
+            payload = Path(str(self.payload) + '.gpu').read_text()
+            start = payload.index('    case "$gpu" in\n        turnip) selected_digest=')
+            keys = payload[:payload.index('publish_config() (')] + payload[start:payload.index('    work=/var/cache/magicdesk/mesa/$recipe')]
+            keys += 'printf "%s" "$recipe"\n'
+            return {gpu: subprocess.check_output(['sh', '-eu'], input=keys, text=True,
+                                                 env=dict(self.environment, gpu=gpu, recipe=digest))
+                    for gpu in ('turnip', 'panvk')}, payload
 
         source = self.script.read_text()
         digest, payload = generate(source)
@@ -3423,7 +3431,11 @@ write_settings() { echo "$gpu" > "$settings"; }
         self.assertNotEqual(payload, updated)
         self.assertEqual(digest, changed)
         rebuilt, _ = generate(source.replace('-Dgallium-drivers=zink,softpipe', '-Dgallium-drivers=zink'))
-        self.assertNotEqual(digest, rebuilt)
+        for driver in digest:
+            self.assertNotEqual(digest[driver], rebuilt[driver])
+        refreshed, _ = generate(source.replace('-Dpanfrost-rust=false', '-Dpanfrost-rust=true'))
+        self.assertEqual(digest['turnip'], refreshed['turnip'])
+        self.assertNotEqual(digest['panvk'], refreshed['panvk'])
 
     def test_all_distributions_share_gpu_patch_and_publishers(self):
         expected = self.run_script('--print-graphics-setup').stdout
@@ -3543,7 +3555,7 @@ write_settings() { echo "$gpu" > "$settings"; }
 
     def glvnd_helper(self):
         payload = self.run_script('--print-graphics-setup').stdout
-        return payload[payload.index('prepare_glvnd() {'):payload.index('\nautomatic=no')]
+        return payload[payload.index('prepare_glvnd() {'):payload.index('\nselect_graphics\n')]
 
     def test_glvnd_bootstrap_preserves_system_dispatch(self):
         tool = self.directory / 'pkg-config'
@@ -3599,7 +3611,7 @@ write_settings() { echo "$gpu" > "$settings"; }
         result = self.run_script('--yes', '--resume', '--name', 'work', '--gpu', 'turnip')
         self.assertEqual(0, result.returncode, result.stderr)
         payload = Path(str(self.payload) + '.gpu').read_text()
-        helper = payload[payload.index('prepare_meson() {'):payload.index('\nautomatic=no')]
+        helper = payload[payload.index('prepare_meson() {'):payload.index('\nselect_graphics\n')]
         system_meson = self.directory / 'meson'
         tools = self.directory / 'tools' / 'meson-1.7.2'
         tools.mkdir(parents=True)
@@ -3619,7 +3631,7 @@ write_settings() { echo "$gpu" > "$settings"; }
         result = self.run_script('--yes', '--resume', '--name', 'work', '--gpu', 'turnip')
         self.assertEqual(0, result.returncode, result.stderr)
         payload = Path(str(self.payload) + '.gpu').read_text()
-        helper = payload[payload.index('prepare_meson() {'):payload.index('\nautomatic=no')]
+        helper = payload[payload.index('prepare_meson() {'):payload.index('\nselect_graphics\n')]
         for name, body in [('meson', 'echo 1.3.2'), ('curl', 'exit 0'),
                            ('tar', 'touch "$work/unexpected-extraction"')]:
             tool = self.directory / name
@@ -3638,7 +3650,9 @@ write_settings() { echo "$gpu" > "$settings"; }
         self.assertEqual(0, result.returncode, result.stderr)
         payload = Path(str(self.payload) + ".gpu").read_text()
         cleanup = payload[payload.index('candidate=\n'):payload.index('mkdir -p /usr/local/libexec /usr/local/bin /etc/magicdesk', payload.index('candidate=\n'))]
-        recipe = self.config_publisher(payload) + 'package_cleanup() { :; }\n' + cleanup + payload[payload.index("reset_profile() {"):]
+        (self.directory / 'mesa-options').write_text('-Dgallium-drivers=zink,softpipe\n')
+        recipe = (self.config_publisher(payload) + 'package_cleanup() { :; }\nrecipe=test\njobs=2\n'
+                  + cleanup + payload[payload.index("reset_profile() {"):])
         # Keep profile activation tests confined to their temporary filesystem.
         (self.directory / 'etc-magicdesk').mkdir(exist_ok=True)
         return recipe.replace('/etc/shroot', str(self.directory / 'etc-shroot')) \
@@ -3650,17 +3664,68 @@ write_settings() { echo "$gpu" > "$settings"; }
             .replace('/etc/ld-musl-aarch64.path', str(self.directory / 'musl-path')) \
             .replace('/usr/share/flatpak/triggers', str(self.directory / 'triggers'))
 
-    def private_mesa_prefix(self):
+    def private_mesa_prefix(self, vulkan='freedreno'):
         prefix = self.directory / 'mesa'
         (prefix / 'lib').mkdir(parents=True, exist_ok=True)
         (prefix / 'lib/libGLX_mesa.so.0').touch()
-        for relative, name in (('vulkan/icd.d/freedreno_icd.aarch64.json', 'libvulkan_freedreno.so'),
+        for relative, name in ((f'vulkan/icd.d/{vulkan}_icd.aarch64.json', f'libvulkan_{vulkan}.so'),
                                ('glvnd/egl_vendor.d/50_mesa.json', 'libEGL_mesa.so.0')):
             (prefix / 'lib' / name).touch()
             path = prefix / 'share' / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({'file_format_version': '1.0.0', 'ICD': {'library_path': name}}))
         return prefix
+
+    def test_gpu_auto_uses_only_accessible_devices_in_both_installers(self):
+        for option in ('--print-nixos-setup', '--print-graphics-setup'):
+            payload = self.run_script(option).stdout
+            select = payload[payload.index('select_graphics()'):payload.index('\n}\n', payload.index('select_graphics()')) + 3]
+            for requested, device, expected in (
+                    ('auto', '/dev/mali0', 'panvk'), ('auto', '/dev/kgsl-3d0', 'turnip'),
+                    ('auto', '', 'software'), ('panvk', '/dev/kgsl-3d0', None),
+                    ('turnip', '/dev/mali0', None), ('panvk', '/dev/mali0', 'panvk')):
+                with self.subTest(option=option, requested=requested, device=device):
+                    body = select + """gpu_accessible() { [ "$device" = "$1" ]; }
+select_graphics
+echo "$gpu"
+"""
+                    run = subprocess.run(['sh', '-eu', '-c', body], text=True, capture_output=True,
+                                         env=dict(self.environment, gpu=requested, device=device))
+                    self.assertEqual(run.returncode == 0, expected is not None, run.stderr)
+                    if expected:
+                        self.assertEqual(expected, run.stdout.splitlines()[-1])
+
+    def test_panvk_requires_panvk_and_activates_without_turnip_completion(self):
+        recipe = self.profile_recipe()
+        prefix = self.private_mesa_prefix('panfrost')
+        profile = self.directory / 'graphics.sh'
+        probe = self.directory / 'vulkaninfo'
+        probe.write_text('#!/bin/sh\nset -eu\n'
+                         'test "$VK_DRIVER_FILES" = "$prefix/share/vulkan/icd.d/panfrost_icd.aarch64.json"\n'
+                         'echo driverID = DRIVER_ID_MESA_"$driver"\n')
+        probe.chmod(0o755)
+        record = self.directory / 'etc-magicdesk/mesa-build.json'
+        for driver, automatic, accepted in [('TURNIP', 'no', False), ('PANVK', 'no', True),
+                                             ('LLVMPIPE', 'yes', True)]:
+            with self.subTest(driver=driver):
+                profile.write_text('previous\n')
+                record.write_text('previous\n')
+                run = subprocess.run(['sh', '-eu', '-c', recipe], text=True, capture_output=True,
+                    env=dict(self.environment, gpu='panvk', ID='debian', automatic=automatic,
+                             prefix=str(prefix), profile=str(profile), work=str(self.directory), driver=driver))
+                self.assertEqual(run.returncode == 0, accepted, run.stderr)
+                self.assertFalse((self.directory / 'etc-shroot/render-node').exists())
+                if not accepted:
+                    self.assertEqual(profile.read_text(), 'previous\n')
+                    self.assertEqual(record.read_text(), 'previous\n')
+                elif driver == 'PANVK':
+                    manifest = self.directory / 'etc-vulkan/icd.d/magicdesk.aarch64.json'
+                    self.assertEqual(json.loads(manifest.read_text())['ICD']['library_path'],
+                                     str(prefix / 'lib/libvulkan_panfrost.so'))
+                    self.assertIn('panfrost_icd.aarch64.json', profile.read_text())
+                else:
+                    self.assertIn('LIBGL_ALWAYS_SOFTWARE=1', profile.read_text())
+                    self.assertFalse(record.exists())
 
     def test_profile_activation_requires_successful_turnip_probe(self):
         recipe = self.profile_recipe()
@@ -3686,7 +3751,7 @@ write_settings() { echo "$gpu" > "$settings"; }
                 if accepted:
                     self.assertIn("MESA_LOADER_DRIVER_OVERRIDE=zink", profile.read_text())
                     self.assertEqual('turnip-completion-v1\n', (self.directory / 'etc-shroot/render-node').read_text())
-                    for path, name in (('etc-vulkan/icd.d/magicdesk-turnip.aarch64.json', 'libvulkan_freedreno.so'),
+                    for path, name in (('etc-vulkan/icd.d/magicdesk.aarch64.json', 'libvulkan_freedreno.so'),
                                        ('etc-glvnd/egl_vendor.d/10_magicdesk.json', 'libEGL_mesa.so.0')):
                         manifest = self.directory / path
                         self.assertEqual(str(prefix / 'lib' / name),
@@ -3764,6 +3829,8 @@ write_settings() { echo "$gpu" > "$settings"; }
         refresh(False)
         self.assertEqual(profile.read_text(), 'previous\n')
         (prefix / '.complete').write_text('old\n')
+        (prefix / 'share/vulkan/icd.d').mkdir(parents=True)
+        (prefix / 'share/vulkan/icd.d/freedreno_icd.aarch64.json').touch()
         refresh()
         self.assertIn(str(prefix), profile.read_text())
         self.assertIn('__GLX_VENDOR_LIBRARY_NAME', profile.read_text())
@@ -3772,11 +3839,17 @@ write_settings() { echo "$gpu" > "$settings"; }
         self.assertEqual(published.st_ino, profile.stat().st_ino)
         self.assertEqual(original.st_ino, library.stat().st_ino)
         self.assertEqual((prefix / '.complete').read_text(), 'old\n')
+        manifests = prefix / 'share/vulkan/icd.d'
+        (manifests / 'freedreno_icd.aarch64.json').rename(manifests / 'panfrost_icd.aarch64.json')
+        refresh()
+        self.assertIn('panfrost_icd.aarch64.json', profile.read_text())
+        self.assertNotIn('freedreno', profile.read_text())
+        published = profile.stat()
         marker.write_text(str(prefix) + '/../../other\n')
         refresh(False)
         self.assertEqual(published.st_ino, profile.stat().st_ino)
         self.assertEqual(0, self.run_script('--yes', '--name', 'existing', '--resume', '--gpu', 'keep').returncode)
-        self.assertIn('turnip_profile', self.payload.read_text())
+        self.assertIn('mesa_profile', self.payload.read_text())
         self.assertFalse(Path(str(self.payload) + '.gpu').exists())
 
     def test_musl_graphics_system_lookup_follows_profile(self):
@@ -3833,7 +3906,7 @@ write_settings() { echo "$gpu" > "$settings"; }
         marker = self.directory / 'etc-shroot/render-node'
         marker.parent.mkdir()
         marker.write_text('turnip\n')
-        manifests = [self.directory / 'etc-vulkan/icd.d/magicdesk-turnip.aarch64.json',
+        manifests = [self.directory / 'etc-vulkan/icd.d/magicdesk.aarch64.json',
                      self.directory / 'etc-glvnd/egl_vendor.d/10_magicdesk.json']
         for path in manifests:
             path.parent.mkdir(parents=True)
@@ -3876,7 +3949,7 @@ write_settings() { echo "$gpu" > "$settings"; }
 
     def test_software_profile_removes_only_previous_mesa_library_path(self):
         recipe = self.profile_recipe()
-        owned = [self.directory / 'etc-vulkan/icd.d/magicdesk-turnip.aarch64.json',
+        owned = [self.directory / 'etc-vulkan/icd.d/magicdesk.aarch64.json',
                  self.directory / 'etc-glvnd/egl_vendor.d/10_magicdesk.json']
         others = []
         for path in owned:
