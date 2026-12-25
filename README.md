@@ -67,6 +67,11 @@ renderer. This reuses the installed private Mesa build. NixOS manages graphics
 through its system generations instead. Start a new session to pick up the
 profile; running applications keep their loaded libraries.
 
+For a nested Weston desktop, run `sh ~/shrootkit --name work --resume --gui weston --gpu keep`
+to refresh the compositor without rebuilding Mesa. On matching Weston packages
+the recipe builds the compositor and its X11 window manager together; the
+Xwayland server and X11 applications still come from the distribution.
+
 ### Flatpak and Snap
 
 Inside the guest, `magicdesk-flatpak-gl` prepares the local Flatpak GL extension.
@@ -149,5 +154,9 @@ Turnip guest with its graphics profile active, Weston 14+, `wayland-info`
 and `vkcube` with Wayland support. It runs a Vulkan client inside a Zink
 desktop whose parent accepts only shared-memory buffers. No Android window
 or external monitor is needed.
+
+For frame regression tests, input cancellation, menus, X11 window mapping
+and orderly shutdown, see
+[nested Weston qualification](tests/nested-weston.md).
 
 License: [GPL-3.0-only](LICENSE).

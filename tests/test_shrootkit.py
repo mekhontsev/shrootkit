@@ -2518,9 +2518,9 @@ packages ninja meson pkgconf
         self.assertIn('mv "$work/stage$prefix" "$prefix"', recipe)
         self.assertNotIn('LD_PRELOAD', recipe)
 
-    def test_weston_maintenance_only_selects_installed_older_13_0(self):
+    def test_nested_weston_selects_qualified_sources_without_downgrading(self):
         recipe = self.run_script('--print-weston-setup').stdout
-        gate = recipe.split('[ -f /usr/local/share/applications/', 1)[1].split('version=13.0.4', 1)[0]
+        gate = recipe.split('[ -f /usr/local/share/applications/', 1)[1].split('prefix=/opt/', 1)[0]
         gate = '[ -f /usr/local/share/applications/' + gate
         entry = self.directory / 'magicdesk-weston.desktop'
         selection = self.directory / 'weston.sh'
@@ -2532,16 +2532,57 @@ packages ninja meson pkgconf
         gate = gate.replace('/etc/magicdesk/weston.sh', str(selection)).replace('/usr/bin/weston', str(executable))
         for installed in (False, True):
             if installed: entry.touch()
-            for release in ('13.0.0', '13.0.3', '13.0.4', '12.0.0', '14.0.0'):
+            releases = {'13.0.0': '13.0.4', '13.0.4': '13.0.4', '14.0.0': '14.0.2',
+                        '14.0.2': '14.0.2', '15.0.1': '15.0.1', '16.0.2': '16.0.2',
+                        '12.0.0': None, '13.0.5': None, '14.0.20': None, '17.0.0': None}
+            for release, source in releases.items():
                 with self.subTest(installed=installed, release=release):
                     selection.touch()
                     version.write_text('weston ' + release + '\n')
-                    result = subprocess.run(['sh', '-c', gate + '\nprintf build'],
+                    result = subprocess.run(['sh', '-c', gate + '\nprintf %s "$version"'],
                                             text=True, capture_output=True, timeout=5)
                     self.assertEqual(0, result.returncode, result.stderr)
-                    selected = installed and release in ('13.0.0', '13.0.3')
-                    self.assertEqual('build' if selected else '', result.stdout)
+                    selected = installed and source is not None
+                    self.assertEqual(source if selected else '', result.stdout)
                     self.assertEqual(not installed or selected, selection.exists())
+
+    def test_nested_weston_patches_are_shared_with_nixos(self):
+        recipe = self.run_script('--print-weston-setup').stdout
+        nixos = self.run_script('--print-nixos-setup').stdout
+        for regular, nix in [('NESTED_PATCH', 'NIXOS_WESTON_PATCH'),
+                             ('WINDOW_PATCH', 'NIXOS_WINDOW_PATCH')]:
+            with self.subTest(patch=regular):
+                def extract(text, delimiter):
+                    return text.split("<<'" + delimiter + "'\n", 1)[1].split(
+                        '\n' + delimiter + '\n', 1)[0]
+                patch = extract(recipe, regular)
+                self.assertTrue(patch.startswith('--- a/'))
+                self.assertEqual(patch, extract(nixos, nix))
+        self.assertIn('patch --batch --fuzz=0', recipe)
+        self.assertIn('patches = (old.patches or []) ++', nixos)
+
+    def test_desktop_uses_private_weston_only_for_matching_package(self):
+        selection = self.directory / 'weston.sh'
+        launcher = self.run_script('--print-desktop-session').stdout.replace(
+            '/etc/magicdesk/weston.sh', str(selection)).replace('/tmp/.X11-unix', str(self.directory / 'x11'))
+        private = self.directory / 'nested'
+        (private / 'bin').mkdir(parents=True)
+        for program, body in [
+                (self.directory / 'weston', 'echo "weston $PKG_VERSION"'),
+                (private / 'bin/weston', 'exit 0'),
+                (self.directory / 'magicdesk-audio-session', 'command -v weston; command -v Xwayland'),
+                (self.directory / 'Xwayland', 'exit 0')]:
+            program.write_text('#!/bin/sh\n' + body + '\n')
+            program.chmod(0o755)
+        selection.write_text("weston_package='weston 14.0.2'\nweston_prefix=" + shlex.quote(str(private)) + '\n')
+        for version, expected in [('14.0.2', private / 'bin'), ('14.0.3', self.directory)]:
+            with self.subTest(version=version):
+                result = subprocess.run(['sh', '-c', launcher, 'desktop', 'weston'], capture_output=True,
+                                        text=True, timeout=5, env=dict(self.environment, PKG_VERSION=version,
+                                        DBUS_SESSION_BUS_ADDRESS='unix:path=/existing-bus'))
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual([str(expected / 'weston'), str(self.directory / 'Xwayland')],
+                                 result.stdout.splitlines())
 
     def test_weston_build_failure_retains_environment_and_resume(self):
         result = self.run_script('--yes', '--resume', '--name', 'work', '--gui', 'weston',

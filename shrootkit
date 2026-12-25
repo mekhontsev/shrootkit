@@ -4774,6 +4774,463 @@ esac
 BUILD_SUPPORT
 }
 
+weston_nested_patch() {
+    cat <<'WESTON_PATCH'
+--- a/desktop-shell/shell.c
++++ b/desktop-shell/shell.c
+@@ -2170,4 +2170,5 @@
+
+ 		if (shsurf->shell->compositor->state == WESTON_COMPOSITOR_ACTIVE &&
++		    shsurf->view->output &&
+ 		    shsurf->view->output->power_state == WESTON_OUTPUT_POWER_NORMAL) {
+ 			struct weston_coord_global pos;
+@@ -3613,7 +3614,7 @@
+ 	main_surface = weston_surface_get_main_surface(es);
+ 	shsurf = get_shell_surface(main_surface);
+-	assert(shsurf);
++	assert(shsurf || view->layer_link.layer == &shell->background_layer);
+
+-	shsurf_child = get_last_child(shsurf);
++	shsurf_child = shsurf ? get_last_child(shsurf) : NULL;
+ 	if (shsurf_child) {
+ 		/* Activate last xdg child instead of parent. */
+@@ -3624,9 +3625,14 @@
+ 	/* Only demote fullscreen surfaces on the output of activated shsurf.
+ 	 * Leave fullscreen surfaces on unrelated outputs alone. */
+-	if (shsurf->output)
++	if (shsurf && shsurf->output)
+ 		lower_fullscreen_layer(shell, shsurf->output);
+
+ 	weston_view_activate_input(view, seat, flags);
+
++	/* The desktop can take focus without being a managed window. */
++	if (!shsurf) {
++		main_surface = NULL;
++		es = NULL;
++	}
+ 	if (shseat && shseat->focused_surface &&
+ 	    shseat->focused_surface != main_surface) {
+@@ -3638,5 +3644,6 @@
+
+ 	if (shseat && shseat->focused_surface != main_surface) {
+-		shell_surface_activate(shsurf);
++		if (shsurf)
++			shell_surface_activate(shsurf);
+ 		shseat->focused_surface = main_surface;
+ 	}
+@@ -3649,11 +3656,10 @@
+ 	focus_state_set_focus(state, es);
+
+-	if (weston_desktop_surface_get_fullscreen(shsurf->desktop_surface) &&
+-	    flags & WESTON_ACTIVATE_FLAG_CONFIGURE)
+-		shell_set_view_fullscreen(shsurf);
+-
+-	/* Update the surface’s layer. This brings it to the top of the stacking
+-	 * order as appropriate. */
+-	shell_surface_update_layer(shsurf);
++	if (shsurf) {
++		if (weston_desktop_surface_get_fullscreen(shsurf->desktop_surface) &&
++		    flags & WESTON_ACTIVATE_FLAG_CONFIGURE)
++			shell_set_view_fullscreen(shsurf);
++		shell_surface_update_layer(shsurf);
++	}
+
+ 	if (shell->focus_animation_type != ANIMATION_NONE) {
+@@ -3680,5 +3686,6 @@
+
+ 	main_surface = weston_surface_get_main_surface(focus_view->surface);
+-	if (!get_shell_surface(main_surface))
++	if (!get_shell_surface(main_surface) &&
++	    focus_view->layer_link.layer != &shell->background_layer)
+ 		return;
+
+--- a/libweston/backend-wayland/wayland.c
++++ b/libweston/backend-wayland/wayland.c
+@@ -676,4 +676,21 @@
+ }
+
++static void
++input_cancel_touch(struct wayland_input *input)
++{
++	struct wayland_output *output = input->touch_focus;
++
++	if (output && output->frame) {
++		frame_touch_cancel(output->frame, input);
++		if (frame_status(output->frame) & FRAME_STATUS_REPAINT)
++			weston_output_schedule_repaint(&output->base);
++	}
++	if (input->touch_active)
++		notify_touch_cancel(input->touch_device);
++	input->touch_points = 0;
++	input->touch_active = false;
++	input->touch_focus = NULL;
++}
++
+ static int
+ wayland_output_disable(struct weston_output *base)
+@@ -681,4 +698,5 @@
+ 	const struct weston_renderer *renderer = base->compositor->renderer;
+ 	struct wayland_output *output = to_wayland_output(base);
++	struct wayland_input *input;
+
+ 	assert(output);
+@@ -687,4 +705,13 @@
+ 		return 0;
+
++	wl_list_for_each(input, &output->backend->input_list, link) {
++		if (input->touch_focus == output)
++			input_cancel_touch(input);
++		if (input->output == output)
++			input->output = NULL;
++		if (input->keyboard_focus == output)
++			input->keyboard_focus = NULL;
++	}
++
+ 	wayland_output_destroy_shm_buffers(output);
+
+@@ -1785,5 +1812,7 @@
+ 		want_frame = true;
+-	}
+-
+-	if (location == THEME_LOCATION_CLIENT_AREA) {
++	}
++
++	/* A client drag continues across the outer decoration. */
++	if (location == THEME_LOCATION_CLIENT_AREA ||
++	    weston_seat_get_pointer(&input->base)->button_count) {
+ 		timespec_from_msec(&ts, time);
+@@ -1823,6 +1851,4 @@
+ 		if (frame_status(input->output->frame) & FRAME_STATUS_CLOSE) {
+ 			wayland_output_destroy(&input->output->base);
+-			input->output = NULL;
+-			input->keyboard_focus = NULL;
+
+ 			if (wl_list_empty(&input->backend->compositor->output_list))
+@@ -2173,5 +2199,4 @@
+
+ 		if (first_touch && (frame_status(output->frame) & FRAME_STATUS_MOVE)) {
+-			input->touch_points--;
+ 			if (output->parent.xdg_toplevel)
+ 				xdg_toplevel_move(output->parent.xdg_toplevel,
+@@ -2203,9 +2228,8 @@
+ 	timespec_from_msec(&ts, time);
+
+-	input->touch_points--;
+-
+ 	if (!output)
+ 		return;
+
++	input->touch_points--;
+ 	if (output->frame) {
+ 		frame_touch_up(output->frame, input, id);
+@@ -2213,6 +2237,4 @@
+ 		if (frame_status(output->frame) & FRAME_STATUS_CLOSE) {
+ 			wayland_output_destroy(&output->base);
+-			input->touch_focus = NULL;
+-			input->keyboard_focus = NULL;
+ 			if (wl_list_empty(&input->backend->compositor->output_list))
+ 				weston_compositor_exit(input->backend->compositor);
+@@ -2263,8 +2285,6 @@
+ 	struct wayland_input *input = data;
+
+-	if (!input->touch_focus || !input->touch_active)
+-		return;
+-
+-	notify_touch_frame(input->touch_device);
++	if (input->touch_active)
++		notify_touch_frame(input->touch_device);
+
+ 	if (input->touch_points == 0) {
+@@ -2277,10 +2297,5 @@
+ input_handle_touch_cancel(void *data, struct wl_touch *wl_touch)
+ {
+-	struct wayland_input *input = data;
+-
+-	if (!input->touch_focus || !input->touch_active)
+-		return;
+-
+-	notify_touch_cancel(input->touch_device);
++	input_cancel_touch(data);
+ }
+
+@@ -2350,4 +2365,5 @@
+ 		input->touch_device = create_touch_device(input);
+ 	} else if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && input->parent.touch) {
++		input_cancel_touch(input);
+ 		weston_touch_device_destroy(input->touch_device);
+ 		input->touch_device = NULL;
+--- a/libweston/desktop/xwayland.c
++++ b/libweston/desktop/xwayland.c
+@@ -62,5 +62,4 @@
+ 	struct weston_geometry next_geometry;
+ 	bool has_next_geometry;
+-	bool committed;
+ 	bool added;
+ 	enum weston_desktop_xwayland_surface_state state;
+@@ -111,5 +110,5 @@
+ 							 surface->surface);
+ 			surface->added = true;
+-			if (surface->state == NONE && surface->committed)
++			if (surface->state == NONE && weston_surface_has_content(wsurface))
+ 				/* We had a race, and wl_surface.commit() was
+ 				 * faster, just fake a commit to map the
+@@ -164,5 +163,4 @@
+
+ 	assert(dsurface == surface->surface);
+-	surface->committed = true;
+
+ #ifdef WM_DEBUG
+--- a/libweston/input.c
++++ b/libweston/input.c
+@@ -3127,11 +3127,13 @@
+ notify_touch_cancel(struct weston_touch_device *device)
+ {
+-	struct weston_touch_grab *grab;
++	struct weston_touch *touch = device->aggregate;
++	struct wl_resource *resource;
+
+ 	switch (weston_touch_device_get_mode(device)) {
+ 	case WESTON_TOUCH_MODE_NORMAL:
+ 	case WESTON_TOUCH_MODE_PREP_CALIB:
+-		grab = device->aggregate->grab;
+-		grab->interface->cancel(grab);
++		wl_resource_for_each(resource, &touch->focus_resource_list)
++			wl_touch_send_cancel(resource);
++		weston_touch_cancel_grab(touch);
+ 		break;
+ 	case WESTON_TOUCH_MODE_CALIB:
+@@ -3141,5 +3143,12 @@
+ 	}
+
+-	weston_compositor_update_touch_mode(device->aggregate->seat->compositor);
++	/* Cancel ends the whole sequence. No up or frame follows. */
++	while (touch->num_tp > 0) {
++		touch->num_tp--;
++		weston_compositor_idle_release(touch->seat->compositor);
++	}
++	touch->pending_focus_reset = false;
++	weston_touch_set_focus(touch, NULL);
++	weston_compositor_update_touch_mode(touch->seat->compositor);
+ }
+
+--- a/shared/cairo-util.h
++++ b/shared/cairo-util.h
+@@ -234,4 +234,7 @@
+ frame_touch_up(struct frame *frame, void *data, int32_t id);
+
++void
++frame_touch_cancel(struct frame *frame, void *data);
++
+ enum theme_location
+ frame_double_click(struct frame *frame, void *pointer,
+--- a/shared/frame.c
++++ b/shared/frame.c
+@@ -311,4 +311,7 @@
+ 	struct frame_pointer *pointer, *next_pointer;
+
++	wl_list_for_each_safe(pointer, next_pointer, &frame->pointers, link)
++		frame_pointer_leave(frame, pointer->data);
++
+ 	wl_list_for_each_safe(button, next, &frame->buttons, link)
+ 		frame_button_destroy(button);
+@@ -317,7 +320,4 @@
+ 		frame_touch_destroy(touch);
+
+-	wl_list_for_each_safe(pointer, next_pointer, &frame->pointers, link)
+-		frame_pointer_destroy(pointer);
+-
+ 	free(frame->title);
+ 	free(frame);
+@@ -761,6 +761,12 @@
+ static void
+ frame_pointer_button_press(struct frame *frame, struct frame_pointer *pointer,
+-			   struct frame_pointer_button *button)
++			   struct frame_pointer_button *button,
++			   enum frame_status title_action)
+ {
++	button->frame_button = NULL;
++	/* A client press owns its release even over the decorations. */
++	if (button->press_location == THEME_LOCATION_CLIENT_AREA)
++		return;
++
+ 	if (button->button == BTN_RIGHT) {
+ 		if (button->press_location == THEME_LOCATION_TITLEBAR)
+@@ -771,9 +777,10 @@
+ 	} else if (button->button == BTN_LEFT) {
+ 		if (pointer->hover_button) {
+-			frame_button_press(pointer->hover_button);
++			button->frame_button = pointer->hover_button;
++			frame_button_press(button->frame_button);
+ 		} else {
+ 			switch (button->press_location) {
+ 			case THEME_LOCATION_TITLEBAR:
+-				frame->status |= FRAME_STATUS_MOVE;
++				frame->status |= title_action;
+
+ 				frame_pointer_button_destroy(button);
+@@ -837,7 +844,8 @@
+ }
+
+-enum theme_location
+-frame_pointer_button(struct frame *frame, void *data,
+-		     uint32_t btn, enum wl_pointer_button_state state)
++static enum theme_location
++frame_handle_button(struct frame *frame, void *data, uint32_t btn,
++		    enum wl_pointer_button_state state,
++		    enum frame_status title_action)
+ {
+ 	struct frame_pointer *pointer = frame_pointer_get(frame, data);
+@@ -848,20 +856,18 @@
+ 		return location;
+
+-	location = theme_get_location(frame->theme, pointer->x, pointer->y,
+-				      frame->width, frame->height,
+-				      frame->flags & FRAME_FLAG_MAXIMIZED ?
+-				      THEME_FRAME_MAXIMIZED : 0);
+-
+ 	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
++		location = theme_get_location(frame->theme, pointer->x, pointer->y,
++					      frame->width, frame->height,
++					      frame->flags & FRAME_FLAG_MAXIMIZED ?
++					      THEME_FRAME_MAXIMIZED : 0);
+ 		button = malloc(sizeof *button);
+ 		if (!button)
+-			return location;
++			return THEME_LOCATION_EXTERIOR;
+
+ 		button->button = btn;
+ 		button->press_location = location;
+-		button->frame_button = pointer->hover_button;
+ 		wl_list_insert(&pointer->down_buttons, &button->link);
+
+-		frame_pointer_button_press(frame, pointer, button);
++		frame_pointer_button_press(frame, pointer, button, title_action);
+ 	} else if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+ 		button = NULL;
+@@ -869,7 +875,7 @@
+ 			if (button->button == btn)
+ 				break;
+-		/* Make sure we didn't hit the end */
++		/* A decoration may have consumed the press for a move or menu. */
+ 		if (&button->link == &pointer->down_buttons)
+-			return location;
++			return THEME_LOCATION_EXTERIOR;
+
+ 		location = button->press_location;
+@@ -882,4 +888,11 @@
+
+ enum theme_location
++frame_pointer_button(struct frame *frame, void *data,
++		     uint32_t btn, enum wl_pointer_button_state state)
++{
++	return frame_handle_button(frame, data, btn, state, FRAME_STATUS_MOVE);
++}
++
++enum theme_location
+ frame_touch_down(struct frame *frame, void *data, int32_t id, int x, int y)
+ {
+@@ -923,4 +936,19 @@
+
+ void
++frame_touch_cancel(struct frame *frame, void *data)
++{
++	struct frame_touch *touch;
++
++	wl_list_for_each(touch, &frame->touches, link) {
++		if (touch->data != data)
++			continue;
++		if (touch->button)
++			frame_button_cancel(touch->button);
++		frame_touch_destroy(touch);
++		return;
++	}
++}
++
++void
+ frame_touch_up(struct frame *frame, void *data, int32_t id)
+ {
+@@ -940,29 +968,5 @@
+ 		   uint32_t btn, enum wl_pointer_button_state state)
+ {
+-	struct frame_pointer *pointer = frame_pointer_get(frame, data);
+-	struct frame_button *button;
+-	enum theme_location location = THEME_LOCATION_EXTERIOR;
+-
+-	location = theme_get_location(frame->theme, pointer->x, pointer->y,
+-				      frame->width, frame->height,
+-				      frame->flags & FRAME_FLAG_MAXIMIZED ?
+-				      THEME_FRAME_MAXIMIZED : 0);
+-
+-	button = frame_find_button(frame, pointer->x, pointer->y);
+-
+-	if (location != THEME_LOCATION_TITLEBAR || btn != BTN_LEFT)
+-		return location;
+-
+-	if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+-		if (button)
+-			frame_button_press(button);
+-		else
+-			frame->status |= FRAME_STATUS_MAXIMIZE;
+-	} else if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+-		if (button)
+-			frame_button_release(button);
+-	}
+-
+-	return location;
++	return frame_handle_button(frame, data, btn, state, FRAME_STATUS_MAXIMIZE);
+ }
+
+--- a/xwayland/window-manager.c
++++ b/xwayland/window-manager.c
+@@ -1214,4 +1214,7 @@
+ 	hash_table_insert(wm->window_hash, window->frame_id, window);
+ 	weston_wm_window_send_configure_notify(window);
++	if (window->cairo_surface && !wm->cairo_device)
++		wm->cairo_device = cairo_device_reference(
++			cairo_surface_get_device(window->cairo_surface));
+ }
+
+@@ -2949,4 +2952,8 @@
+ 	weston_wm_destroy_cursors(wm);
+ 	theme_destroy(wm->theme);
++	if (wm->cairo_device) {
++		cairo_device_finish(wm->cairo_device);
++		cairo_device_destroy(wm->cairo_device);
++	}
+ 	xcb_disconnect(wm->conn);
+ 	wl_event_source_remove(wm->source);
+--- a/xwayland/xwayland.h
++++ b/xwayland/xwayland.h
+@@ -57,4 +57,5 @@
+ struct weston_wm {
+ 	xcb_connection_t *conn;
++	cairo_device_t *cairo_device;
+ 	const xcb_query_extension_reply_t *xfixes;
+ 	struct wl_event_source *source;
+WESTON_PATCH
+}
+
+weston_window_cleanup_patch() {
+    cat <<'WESTON_PATCH'
+--- a/xwayland/window-manager.c
++++ b/xwayland/window-manager.c
+@@ -2943,6 +2943,12 @@
++static void
++window_destroy(void *entry, void *data)
++{
++	weston_wm_window_destroy(entry);
++}
++
+ void
+ weston_wm_destroy(struct weston_wm *wm)
+ {
+ 	wl_global_destroy(wm->xwayland_shell_global);
+-	/* FIXME: Free windows in hash. */
++	hash_table_for_each(wm->window_hash, window_destroy, NULL);
+ 	hash_table_destroy(wm->window_hash);
+WESTON_PATCH
+}
+
 weston_setup() {
     distribution_support
     build_support
@@ -4781,14 +5238,14 @@ weston_setup() {
 jobs=$1
 recipe=$2
 [ -f /usr/local/share/applications/magicdesk-weston.desktop ] || exit 0
-# 13.0.0 dereferences popup shell data during focus handoff. Use the official
-# maintenance release, not a compositor fork or a browser-specific workaround.
-case "$(/usr/bin/weston --version)" in
-    'weston 13.0.'[0-3]) ;;
+installed=$(/usr/bin/weston --version)
+case "$installed" in
+    'weston 13.0.'[0-4]) version=13.0.4; archive_sha=66252c9c5bbc45ab402e2518b76e6d824f09ebc1d0040ee2f51b096a1bc585b1 ;;
+    'weston 14.0.'[0-2]) version=14.0.2; archive_sha=b47216b3530da76d02a3a1acbf1846a9cd41d24caa86448f9c46f78f20b6e0ac ;;
+    'weston 15.0.'[01]) version=15.0.1; archive_sha=551d039bfb0c837ba5a4d027cdb8ee16bded0eedb789821f8025d8a64b791f6d ;;
+    'weston 16.0.'[0-2]) version=16.0.2; archive_sha=49dd87d18cb229384264d2f69cb5a51f14f61a111e9227bfedb91b3ca8c39643 ;;
     *) rm -f /etc/magicdesk/weston.sh; exit 0 ;;
 esac
-version=13.0.4
-archive_sha=66252c9c5bbc45ab402e2518b76e6d824f09ebc1d0040ee2f51b096a1bc585b1
 prefix=/opt/magicdesk/weston/$version-$recipe
 work=/var/cache/magicdesk/weston/$version-$recipe
 mkdir -p /var/lib/magicdesk /etc/magicdesk "$work"
@@ -4799,26 +5256,38 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 if [ ! -f "$prefix/.complete" ]; then
     if [ "$build_phase" != build ]; then
+        set -- patch
+        case "$version:$family" in
+            1[45].*:apt) set -- "$@" libgbm-dev ;;
+            1[45].*:dnf|1[45].*:zypper) set -- "$@" 'pkgconfig(gbm)' ;;
+            1[45].*:pacman|1[45].*:recovery) set -- "$@" mesa ;;
+            1[45].*:xbps) set -- "$@" libgbm-devel ;;
+        esac
+        case "$version:$family" in
+            1[56].*:apt|1[56].*:apk) set -- "$@" libdisplay-info-dev ;;
+            1[56].*:pacman|1[56].*:recovery) set -- "$@" libdisplay-info ;;
+            1[56].*:*) set -- "$@" libdisplay-info-devel ;;
+        esac
         case "$family" in
-            apt) packages build-essential meson ninja-build pkg-config curl xz-utils \
+            apt) packages "$@" build-essential meson ninja-build pkg-config curl xz-utils \
                 libwayland-dev wayland-protocols libxkbcommon-dev libpixman-1-dev \
                 libinput-dev libevdev-dev libudev-dev libdrm-dev libcairo2-dev \
                 libpango1.0-dev libpng-dev libegl-dev libgles-dev libxcb-composite0-dev \
                 libxcb-shape0-dev libxcb-xfixes0-dev libxcb-cursor-dev libxcursor-dev ;;
-            apk) packages build-base meson ninja pkgconf curl xz wayland-dev wayland-protocols \
+            apk) packages "$@" build-base meson ninja pkgconf curl xz wayland-dev wayland-protocols \
                 libxkbcommon-dev pixman-dev libinput-dev libevdev-dev eudev-dev libdrm-dev \
                 cairo-dev pango-dev libpng-dev mesa-dev libxcb-dev xcb-util-cursor-dev libxcursor-dev ;;
-            dnf) packages gcc gcc-c++ meson ninja-build pkgconf-pkg-config curl xz \
+            dnf) packages "$@" gcc gcc-c++ meson ninja-build pkgconf-pkg-config curl xz \
                 wayland-devel wayland-protocols-devel libxkbcommon-devel pixman-devel \
                 libinput-devel libevdev-devel systemd-devel libdrm-devel cairo-devel \
                 pango-devel libpng-devel libglvnd-devel libxcb-devel xcb-util-cursor-devel libXcursor-devel ;;
-            pacman|recovery) packages base-devel meson ninja pkgconf curl xz wayland wayland-protocols \
+            pacman|recovery) packages "$@" base-devel meson ninja pkgconf curl xz wayland wayland-protocols \
                 libxkbcommon pixman libinput libevdev libdrm cairo pango libpng libglvnd libxcb xcb-util-cursor libxcursor ;;
-            zypper) packages gcc gcc-c++ make meson ninja pkgconf-pkg-config curl xz \
+            zypper) packages "$@" gcc gcc-c++ make meson ninja pkgconf-pkg-config curl xz \
                 wayland-devel wayland-protocols-devel libxkbcommon-devel pixman-devel \
                 libinput-devel libevdev-devel libudev-devel libdrm-devel cairo-devel \
                 pango-devel libpng-devel libglvnd-devel libxcb-devel xcb-util-cursor-devel libXcursor-devel ;;
-            xbps) packages base-devel meson ninja pkg-config curl xz wayland-devel wayland-protocols \
+            xbps) packages "$@" base-devel meson ninja pkg-config curl xz wayland-devel wayland-protocols \
                 libxkbcommon-devel pixman-devel libinput-devel libevdev-devel eudev-libudev-devel \
                 libdrm-devel cairo-devel pango-devel libpng-devel libglvnd-devel libxcb-devel xcb-util-cursor-devel libXcursor-devel ;;
         esac
@@ -4839,18 +5308,34 @@ if [ ! -f "$prefix/.complete" ]; then
         rm -rf "$source" "$work/build" "$work/unpack"
         mkdir "$work/unpack"
         tar --no-same-owner -xJf "$archive" -C "$work/unpack"
+        patch --batch --fuzz=0 -p1 -d "$work/unpack/weston-$version" <<'NESTED_PATCH'
+WESTON
+    weston_nested_patch
+    cat <<'WESTON'
+NESTED_PATCH
+        case "$version" in 1[34].*)
+            patch --batch --fuzz=0 -p1 -d "$work/unpack/weston-$version" <<'WINDOW_PATCH'
+WESTON
+    weston_window_cleanup_patch
+    cat <<'WESTON'
+WINDOW_PATCH
+            ;;
+        esac
         touch "$work/unpack/weston-$version/.extracted"
         mv "$work/unpack/weston-$version" "$source"
         rmdir "$work/unpack"
     fi
     set -- --prefix="$prefix" --libdir=lib --buildtype=release --wrap-mode=nodownload \
-        -Dbackend-default=wayland -Dbackend-drm=false -Dbackend-drm-screencast-vaapi=false \
+        -Dbackend-default=wayland -Dbackend-drm=false \
         -Dbackend-pipewire=false -Dbackend-rdp=false -Dbackend-vnc=false -Dbackend-x11=false \
         -Dbackend-wayland=true -Dbackend-headless=true -Drenderer-gl=true -Dxwayland=true \
-        -Dsystemd=false -Dscreenshare=false -Dremoting=false -Dpipewire=false \
-        -Dshell-fullscreen=false -Dshell-ivi=false -Dshell-kiosk=false \
+        -Dsystemd=false -Dshell-ivi=false -Dshell-kiosk=false \
         -Dcolor-management-lcms=false -Dimage-jpeg=false -Dimage-webp=false \
-        -Ddemo-clients=false -Dsimple-clients= -Dtools=terminal -Dwcap-decode=false -Dtest-junit-xml=false
+        -Ddemo-clients=false -Dsimple-clients= -Dtools=terminal -Dtest-junit-xml=false
+    case "$version" in 1[34].*) set -- "$@" -Dbackend-drm-screencast-vaapi=false -Dscreenshare=false -Dshell-fullscreen=false ;; esac
+    case "$version" in 1[345].*) set -- "$@" -Dremoting=false -Dpipewire=false -Dwcap-decode=false ;; esac
+    case "$version" in 1[456].*) set -- "$@" -Dtests=false ;; esac
+    case "$version" in 1[56].*) set -- "$@" -Drenderer-vulkan=false -Dshell-lua=false ;; esac
     if [ -f "$work/build/build.ninja" ]; then
         meson setup --reconfigure "$work/build" "$source" "$@" </dev/null
     else
@@ -4867,7 +5352,7 @@ if [ ! -f "$prefix/.complete" ]; then
 fi
 [ "$build_phase" != dependencies ] || exit 0
 [ "$(cat "$prefix/.complete")" = "$recipe" ] || { echo 'Weston build identity mismatch.' >&2; exit 1; }
-publish_config /etc/magicdesk/weston.sh 644 - printf "weston_prefix='%s'\n" "$prefix"
+publish_config /etc/magicdesk/weston.sh 644 - printf "weston_package='%s'\nweston_prefix='%s'\n" "$installed" "$prefix"
 WESTON
 }
 
@@ -6500,16 +6985,14 @@ case "$desktop" in
         export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Weston XDG_SESSION_DESKTOP=weston
         export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}:/etc/magicdesk/session"
         # Package upgrades can retire the compatibility build without rebuilding.
-        case "$(weston --version)" in
-            'weston 13.0.'[0-3])
-                [ -r /etc/magicdesk/weston.sh ] || {
-                    echo 'Complete Weston compatibility setup before launching this desktop.' >&2; exit 1;
-                }
-                . /etc/magicdesk/weston.sh
+        if [ -r /etc/magicdesk/weston.sh ]; then
+            . /etc/magicdesk/weston.sh
+            if [ "${weston_package:-}" = "$(weston --version)" ]; then
                 [ -x "$weston_prefix/bin/weston" ] || exit 1
                 export PATH="$weston_prefix/bin:$PATH"
-                export LD_LIBRARY_PATH="$weston_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
-        esac
+                export LD_LIBRARY_PATH="$weston_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            fi
+        fi
         renderer=pixman
         [ -z "${MAGICDESK_MESA_PREFIX:-}" ] || renderer=gl
         mkdir -p -m 1777 /tmp/.X11-unix
@@ -6890,6 +7373,11 @@ let
     export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
   ''));
   kwinPatch = ./magicdesk-files + "/kwin-${pkgs.kdePackages.kwin.version}.patch";
+  nestedWeston = if builtins.elem pkgs.weston.version [ "13.0.4" "14.0.2" "15.0.1" "16.0.2" ]
+    then pkgs.weston.overrideAttrs (old: {
+      patches = (old.patches or []) ++ [ ./magicdesk-files/weston-nested.patch ]
+        ++ lib.optional (lib.versionOlder pkgs.weston.version "15") ./magicdesk-files/weston-window-cleanup.patch;
+    }) else pkgs.weston;
   kwin = assert lib.assertMsg (builtins.pathExists kwinPatch)
     "No nested Wayland adapter for KWin ${pkgs.kdePackages.kwin.version}";
     pkgs.kdePackages.kwin.overrideAttrs (old: {
@@ -6941,7 +7429,7 @@ in {
       hicolor-icon-theme adwaita-icon-theme vulkan-tools mesa-demos ] ++ applications)
     ++ lib.optionals (selected "xfce") [ xfce4-session xfce4-panel xfce4-settings xfce4-appfinder xfdesktop xfwm4 xfce4-pulseaudio-plugin
       (desktop "xfce" "Xfce Desktop" "x11" "org.xfce.xfdesktop") ]
-    ++ lib.optionals (selected "weston") [ weston xwayland
+    ++ lib.optionals (selected "weston") [ nestedWeston xwayland
       (desktop "weston" "Weston Desktop" "wayland" "computer") ]
     ++ lib.optionals (selected "plasma") [ kdePackages.plasma-pa
       (desktop "plasma-wayland" "Plasma Desktop (wayland)" "wayland" "kde") ]
@@ -7309,6 +7797,16 @@ NIXOS_SETUP
     mesa_patch
     cat <<'NIXOS_SETUP'
 NIXOS_MESA_PATCH
+cat > magicdesk-files/weston-nested.patch <<'NIXOS_WESTON_PATCH'
+NIXOS_SETUP
+    weston_nested_patch
+    cat <<'NIXOS_SETUP'
+NIXOS_WESTON_PATCH
+cat > magicdesk-files/weston-window-cleanup.patch <<'NIXOS_WINDOW_PATCH'
+NIXOS_SETUP
+    weston_window_cleanup_patch
+    cat <<'NIXOS_SETUP'
+NIXOS_WINDOW_PATCH
 NIXOS_SETUP
     printf "cat > magicdesk-files/kwin-%s.patch <<'NIXOS_KWIN_PATCH'\n" "$plasma_version"
     kwin_patch "$plasma_version"
