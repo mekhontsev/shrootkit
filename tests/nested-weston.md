@@ -43,6 +43,13 @@ crossing and close-button assertions must fail there.
 2. Press each mouse button in the client, move onto the outer compositor's
    decoration, then release. Repeat from decoration to client. No button
    may remain held; the panel must still launch another terminal.
+   Drag a resize border outside the entire parent window, release there and
+   re-enter. The client must stop resizing. Check the actual parent frame:
+   the nested cursor must disappear outside the desktop, including over
+   its outer decorations, and reappear on entry.
+   Also deliver the last motion and release in a single parent dispatch.
+   A native client must receive the new size even if it gets only one
+   final `xdg_toplevel.configure`. Changing focus later must not replay it.
 3. Open a context menu and move over another window or its border. Movement
    alone need not dismiss a menu. Click the empty desktop: the menu must close,
    its X11 grab must end, and the previous window must lose keyboard focus.
@@ -60,7 +67,24 @@ Require the client release event, not just a parent `wl_pointer.button`.
 Also launch without a custom `--config`, to check the recipe's normal panel
 launcher and client lookup through the selected private prefix.
 
+Keep the clients running when testing close. Suspending the launcher with
+`Ctrl+Z` can stop its entire foreground job. Check `jobs -l` and resume a
+stopped job with `fg` in the launching shell before diagnosing a missed click.
+
 ## X11 mapping and teardown
+
+With the recipe's Weston on `PATH`, its libraries on the loader path,
+Xwayland and the Xlib development files, run:
+
+```sh
+sh tests/weston_placement.sh
+```
+
+The client measures the frame offset and checks
+explicit positions inside and above the default work area, including a
+window too tall to fit. The compositor exits immediately after the client,
+while close animations can still own views. The test checks both client
+success and clean layer teardown.
 
 Run an X11 client that maps a window, draws once and waits (for example
 `xmessage`), and a client with a transient dialog. Check both the X11 tree

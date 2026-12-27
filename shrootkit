@@ -4819,13 +4819,77 @@ weston_nested_patch() {
     cat <<'WESTON_PATCH'
 --- a/desktop-shell/shell.c
 +++ b/desktop-shell/shell.c
-@@ -2170,4 +2170,5 @@
+@@ -318,4 +318,7 @@
+ 	struct shell_surface *shsurf_child, *tmp;
+
++	shsurf->destroying = true;
++	if (shsurf->wview_anim_fade)
++		weston_view_destroy(shsurf->wview_anim_fade);
+ 	if (shsurf->fullscreen.black_view)
+ 		weston_shell_utils_curtain_destroy(shsurf->fullscreen.black_view);
+@@ -1384,5 +1387,4 @@
+ 			weston_desktop_surface_set_resizing(desktop_surface,
+ 							    false);
+-			weston_desktop_surface_set_size(desktop_surface, 0, 0);
+ 		}
+
+@@ -2052,4 +2054,7 @@
+ 	struct wl_event_loop *loop;
+
++	/* Destroying the animation view also runs its completion callback. */
++	if (shsurf->destroying)
++		return;
+ 	loop = wl_display_get_event_loop(shsurf->shell->compositor->wl_display);
+
+@@ -2170,4 +2175,5 @@
 
  		if (shsurf->shell->compositor->state == WESTON_COMPOSITOR_ACTIVE &&
 +		    shsurf->view->output &&
  		    shsurf->view->output->power_state == WESTON_OUTPUT_POWER_NORMAL) {
  			struct weston_coord_global pos;
-@@ -3613,7 +3614,7 @@
+@@ -2227,13 +2233,30 @@
+ 	struct weston_coord_surface offs;
++	struct weston_coord_global pos = shsurf->xwayland.pos;
++	struct weston_output *output;
++	pixman_rectangle32_t area;
+
+ 	assert(shsurf->xwayland.is_set);
+
+ 	geometry = weston_desktop_surface_get_geometry(shsurf->desktop_surface);
++	/* X clients position the visible frame in root coordinates, which
++	 * include the shell panel. Constrain only the initial managed map. */
++	wl_list_for_each(output, &shsurf->shell->compositor->output_list, link) {
++		if (weston_output_contains_coord(output, pos)) {
++			shell_surface_set_output(shsurf, output);
++			break;
++		}
++	}
++	get_output_work_area(shsurf->shell, shsurf->output, &area);
++	if (area.width && area.height) {
++		int dx = (int)area.width - geometry.width;
++		int dy = (int)area.height - geometry.height;
++
++		pos.c.x = CLIP(pos.c.x, area.x, area.x + MAX(0, dx));
++		pos.c.y = CLIP(pos.c.y, area.y, area.y + MAX(0, dy));
++	}
+ 	offs = weston_coord_surface(-geometry.x, -geometry.y,
+ 				    shsurf->view->surface);
+
+-	weston_view_set_position_with_offset(shsurf->view,
+-					     shsurf->xwayland.pos,
+-					     offs);
++	weston_view_set_position_with_offset(shsurf->view, pos, offs);
+
+ #ifdef WM_DEBUG
+@@ -2333,5 +2356,6 @@
+ 		/* as we need to survive the weston_surface destruction we'll
+ 		 * need to take another reference */
+-		if (shsurf->shell->win_close_animation_type == ANIMATION_FADE) {
++		if (!shsurf->wsurface_anim_fade &&
++		    shsurf->shell->win_close_animation_type == ANIMATION_FADE) {
+ 			shsurf->wsurface_anim_fade =
+ 				weston_surface_ref(surface);
+@@ -3613,7 +3637,7 @@
  	main_surface = weston_surface_get_main_surface(es);
  	shsurf = get_shell_surface(main_surface);
 -	assert(shsurf);
@@ -4835,7 +4899,7 @@ weston_nested_patch() {
 +	shsurf_child = shsurf ? get_last_child(shsurf) : NULL;
  	if (shsurf_child) {
  		/* Activate last xdg child instead of parent. */
-@@ -3624,9 +3625,14 @@
+@@ -3624,9 +3648,14 @@
  	/* Only demote fullscreen surfaces on the output of activated shsurf.
  	 * Leave fullscreen surfaces on unrelated outputs alone. */
 -	if (shsurf->output)
@@ -4851,7 +4915,7 @@ weston_nested_patch() {
 +	}
  	if (shseat && shseat->focused_surface &&
  	    shseat->focused_surface != main_surface) {
-@@ -3638,5 +3644,6 @@
+@@ -3638,5 +3667,6 @@
 
  	if (shseat && shseat->focused_surface != main_surface) {
 -		shell_surface_activate(shsurf);
@@ -4859,7 +4923,7 @@ weston_nested_patch() {
 +			shell_surface_activate(shsurf);
  		shseat->focused_surface = main_surface;
  	}
-@@ -3649,11 +3656,10 @@
+@@ -3649,11 +3679,10 @@
  	focus_state_set_focus(state, es);
 
 -	if (weston_desktop_surface_get_fullscreen(shsurf->desktop_surface) &&
@@ -4877,7 +4941,7 @@ weston_nested_patch() {
 +	}
 
  	if (shell->focus_animation_type != ANIMATION_NONE) {
-@@ -3680,5 +3686,6 @@
+@@ -3680,5 +3709,6 @@
 
  	main_surface = weston_surface_get_main_surface(focus_view->surface);
 -	if (!get_shell_surface(main_surface))
@@ -4885,6 +4949,32 @@ weston_nested_patch() {
 +	    focus_view->layer_link.layer != &shell->background_layer)
  		return;
 
+@@ -4745,4 +4775,5 @@
+ 	struct shell_output *shell_output, *tmp;
+ 	struct shell_seat *shseat, *shseat_next;
++	struct shell_surface *shsurf, *next;
+
+ 	/* Force state to unlocked so we don't try to fade */
+@@ -4774,4 +4805,11 @@
+ 		wl_event_source_remove(shell->fade.startup_timer);
+
++	/* Closing windows no longer have a desktop role. Layer teardown
++	 * cannot find them, and no more animation frames will run. */
++	wl_list_for_each_safe(shsurf, next, &shell->shsurf_list, link) {
++		if (shsurf->wview_anim_fade)
++			desktop_shell_destroy_surface(shsurf);
++	}
++
+ 	wl_list_for_each_safe(shell_output, tmp, &shell->output_list, link)
+ 		shell_output_destroy(shell_output);
+--- a/include/libweston/libweston.h
++++ b/include/libweston/libweston.h
+@@ -898,4 +898,5 @@
+ 	wl_fixed_t sx, sy;
+ 	uint32_t button_count;
++	bool sprite_hidden;
+
+ 	struct wl_listener output_destroy_listener;
 --- a/libweston/backend-wayland/wayland.c
 +++ b/libweston/backend-wayland/wayland.c
 @@ -676,4 +676,21 @@
@@ -4915,21 +5005,24 @@ weston_nested_patch() {
 +	struct wayland_input *input;
 
  	assert(output);
-@@ -687,4 +705,13 @@
+@@ -687,4 +705,16 @@
  		return 0;
 
 +	wl_list_for_each(input, &output->backend->input_list, link) {
 +		if (input->touch_focus == output)
 +			input_cancel_touch(input);
-+		if (input->output == output)
++		if (input->output == output) {
++			clear_pointer_focus(&input->base);
 +			input->output = NULL;
++			input->has_focus = false;
++		}
 +		if (input->keyboard_focus == output)
 +			input->keyboard_focus = NULL;
 +	}
 +
  	wayland_output_destroy_shm_buffers(output);
 
-@@ -1785,5 +1812,7 @@
+@@ -1785,5 +1815,7 @@
  		want_frame = true;
 -	}
 -
@@ -4940,20 +5033,20 @@ weston_nested_patch() {
 +	if (location == THEME_LOCATION_CLIENT_AREA ||
 +	    weston_seat_get_pointer(&input->base)->button_count) {
  		timespec_from_msec(&ts, time);
-@@ -1823,6 +1851,4 @@
+@@ -1823,6 +1855,4 @@
  		if (frame_status(input->output->frame) & FRAME_STATUS_CLOSE) {
  			wayland_output_destroy(&input->output->base);
 -			input->output = NULL;
 -			input->keyboard_focus = NULL;
 
  			if (wl_list_empty(&input->backend->compositor->output_list))
-@@ -2173,5 +2199,4 @@
+@@ -2173,5 +2203,4 @@
 
  		if (first_touch && (frame_status(output->frame) & FRAME_STATUS_MOVE)) {
 -			input->touch_points--;
  			if (output->parent.xdg_toplevel)
  				xdg_toplevel_move(output->parent.xdg_toplevel,
-@@ -2203,9 +2228,8 @@
+@@ -2203,9 +2232,8 @@
  	timespec_from_msec(&ts, time);
 
 -	input->touch_points--;
@@ -4964,14 +5057,14 @@ weston_nested_patch() {
 +	input->touch_points--;
  	if (output->frame) {
  		frame_touch_up(output->frame, input, id);
-@@ -2213,6 +2237,4 @@
+@@ -2213,6 +2241,4 @@
  		if (frame_status(output->frame) & FRAME_STATUS_CLOSE) {
  			wayland_output_destroy(&output->base);
 -			input->touch_focus = NULL;
 -			input->keyboard_focus = NULL;
  			if (wl_list_empty(&input->backend->compositor->output_list))
  				weston_compositor_exit(input->backend->compositor);
-@@ -2263,8 +2285,6 @@
+@@ -2263,8 +2289,6 @@
  	struct wayland_input *input = data;
 
 -	if (!input->touch_focus || !input->touch_active)
@@ -4982,7 +5075,7 @@ weston_nested_patch() {
 +		notify_touch_frame(input->touch_device);
 
  	if (input->touch_points == 0) {
-@@ -2277,10 +2297,5 @@
+@@ -2277,10 +2301,5 @@
  input_handle_touch_cancel(void *data, struct wl_touch *wl_touch)
  {
 -	struct wayland_input *input = data;
@@ -4994,36 +5087,124 @@ weston_nested_patch() {
 +	input_cancel_touch(data);
  }
 
-@@ -2350,4 +2365,5 @@
+@@ -2319,4 +2338,5 @@
+ 					&pointer_listener, input);
+ 		weston_seat_init_pointer(&input->base);
++		clear_pointer_focus(&input->base);
+ 	} else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && input->parent.pointer) {
+ 		if (input->seat_version >= WL_POINTER_RELEASE_SINCE_VERSION)
+@@ -2350,4 +2370,5 @@
  		input->touch_device = create_touch_device(input);
  	} else if (!(caps & WL_SEAT_CAPABILITY_TOUCH) && input->parent.touch) {
 +		input_cancel_touch(input);
  		weston_touch_device_destroy(input->touch_device);
  		input->touch_device = NULL;
+--- a/libweston/desktop/xdg-shell.c
++++ b/libweston/desktop/xdg-shell.c
+@@ -112,4 +112,5 @@
+ 		struct weston_desktop_xdg_toplevel_state state;
+ 		struct weston_size size;
++		bool interactive_size;
+ 	} pending;
+ 	struct {
+@@ -663,4 +664,11 @@
+ 				    &states);
+
++	/* Motion and release may share one dispatch. Consume the size
++	 * when sent, not when the shell releases the resize grab. */
++	if (toplevel->pending.interactive_size) {
++		toplevel->pending.size = (struct weston_size){ 0 };
++		toplevel->pending.interactive_size = false;
++	}
++
+ 	wl_array_release(&states);
+ };
+@@ -715,4 +723,5 @@
+ 	toplevel->pending.size.width = width;
+ 	toplevel->pending.size.height = height;
++	toplevel->pending.interactive_size = toplevel->pending.state.resizing;
+
+ 	weston_desktop_xdg_surface_schedule_configure(&toplevel->base);
 --- a/libweston/desktop/xwayland.c
 +++ b/libweston/desktop/xwayland.c
-@@ -62,5 +62,4 @@
- 	struct weston_geometry next_geometry;
- 	bool has_next_geometry;
--	bool committed;
- 	bool added;
- 	enum weston_desktop_xwayland_surface_state state;
-@@ -111,5 +110,5 @@
+@@ -104,19 +104,8 @@
+
+ 		if (to_add) {
+-			struct weston_coord_surface zero;
+-
+-			zero = weston_coord_surface(0, 0, wsurface);
+ 			weston_desktop_surface_unset_relative_to(surface->surface);
+ 			weston_desktop_api_surface_added(surface->desktop,
  							 surface->surface);
  			surface->added = true;
 -			if (surface->state == NONE && surface->committed)
-+			if (surface->state == NONE && weston_surface_has_content(wsurface))
- 				/* We had a race, and wl_surface.commit() was
- 				 * faster, just fake a commit to map the
-@@ -164,5 +163,4 @@
+-				/* We had a race, and wl_surface.commit() was
+-				 * faster, just fake a commit to map the
+-				 * surface */
+-				weston_desktop_api_committed(surface->desktop,
+-							     surface->surface,
+-							     zero);
+-
+ 		} else if (surface->added) {
+ 			weston_desktop_api_surface_removed(surface->desktop,
+@@ -438,11 +427,23 @@
+ set_window_geometry(struct weston_desktop_xwayland_surface *surface,
+ 		    int32_t x, int32_t y, int32_t width, int32_t height)
+ {
++	struct weston_surface *wsurface;
++
+ 	surface->has_next_geometry = true;
+ 	surface->next_geometry.x = x;
+ 	surface->next_geometry.y = y;
+ 	surface->next_geometry.width = width;
+ 	surface->next_geometry.height = height;
++
++	/* A buffer can precede XWM association. Replay that first commit
++	 * only after the role, requested position and frame are known. */
++	if (surface->added && !surface->committed) {
++		wsurface = weston_desktop_surface_get_surface(surface->surface);
++		if (weston_surface_has_content(wsurface))
++			weston_desktop_xwayland_surface_committed(
++				surface->surface, surface,
++				weston_coord_surface(0, 0, wsurface));
++	}
+ }
 
- 	assert(dsurface == surface->surface);
--	surface->committed = true;
-
- #ifdef WM_DEBUG
+ static void
 --- a/libweston/input.c
 +++ b/libweston/input.c
-@@ -3127,11 +3127,13 @@
+@@ -2721,19 +2721,28 @@
+ WL_EXPORT void
+ clear_pointer_focus(struct weston_seat *seat)
+ {
+-	/* FIXME: We should call weston_pointer_set_focus(seat, NULL) here,
+-	 * but somehow that breaks re-entry... */
++	struct weston_pointer *pointer = weston_seat_get_pointer(seat);
++
++	/* Losing the parent cursor must not end a client's active grab. */
++	if (!pointer || pointer->sprite_hidden)
++		return;
++	pointer->sprite_hidden = true;
++	if (pointer->sprite)
++		weston_view_set_alpha(pointer->sprite, 0.0f);
+ }
+
+ WL_EXPORT void
+ notify_pointer_focus(struct weston_seat *seat, struct weston_output *output,
+ 		     struct weston_coord_global pos)
+ {
+ 	struct weston_pointer *pointer = weston_seat_get_pointer(seat);
+
+ 	assert(output);
+
+ 	weston_pointer_move_to(pointer, pos);
++	pointer->sprite_hidden = false;
++	if (pointer->sprite)
++		weston_view_set_alpha(pointer->sprite, 1.0f);
+ }
+
+ static void
+@@ -3127,11 +3136,13 @@
  notify_touch_cancel(struct weston_touch_device *device)
  {
 -	struct weston_touch_grab *grab;
@@ -5040,7 +5221,7 @@ weston_nested_patch() {
 +		weston_touch_cancel_grab(touch);
  		break;
  	case WESTON_TOUCH_MODE_CALIB:
-@@ -3141,5 +3143,12 @@
+@@ -3141,5 +3152,12 @@
  	}
 
 -	weston_compositor_update_touch_mode(device->aggregate->seat->compositor);
@@ -5054,6 +5235,13 @@ weston_nested_patch() {
 +	weston_compositor_update_touch_mode(touch->seat->compositor);
  }
 
+@@ -3583,4 +3601,6 @@
+ 		pointer->sprite = weston_view_create(surface);
++		if (pointer->sprite && pointer->sprite_hidden)
++			weston_view_set_alpha(pointer->sprite, 0.0f);
+ 	}
+
+ 	pointer->hotspot = weston_coord_surface(x, y, surface);
 --- a/shared/cairo-util.h
 +++ b/shared/cairo-util.h
 @@ -234,4 +234,7 @@
