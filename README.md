@@ -10,11 +10,11 @@ Alpine shell or Debian with Xfce, then manage either with the same `shroot` CLI.
 Start in the **host console** where you want the environment to live:
 
 - **Termux or ARM64 Linux:** install Shroot [in Termux](https://github.com/mekhontsev/shroot#install-in-termux) or [on Linux](https://github.com/mekhontsev/shroot#install-on-arm64-linux). The installer also uses `curl` for downloads.
-- **[MagicDesk](https://github.com/mekhontsev/magicdesk):** open a **User** or **Shell** console. Each has its own Shroot library.
+- **[MagicDesk](https://github.com/mekhontsev/magicdesk):** choose **Install Linux** in Phone Control Panel to run the wizard, or open a **User** or **Shell** console for the commands below. Each console type has its own Shroot library.
 
-New installations need a Shroot CLI with `shroot --probe` (1.1.6 or newer).
-The probe runs before any image download. Resume uses the existing environment.
-The default locale and time zone come from the host; use `keep` to retain the guest settings.
+For a new installation, ShrootKit runs `shroot --probe` in the selected
+console before downloading the image. The default locale and time zone come
+from the host. Use `--locale keep --timezone keep` to retain the guest settings.
 
 ```sh
 curl -fL --proto '=https' -o ~/shrootkit https://github.com/mekhontsev/shrootkit/releases/latest/download/shrootkit &&
@@ -41,10 +41,10 @@ Type `exit` to return to the host. To add Xfce to the same installation:
 sh ~/shrootkit --name work --resume --gui xfce
 ```
 
-Use `--resume` without `--gui` to continue interrupted package setup without
-changing the chosen desktop. Run it from the same host and library; it does
-not download the base image again. `shroot --print-library` shows the library
-for the current console.
+To resume package setup without changing the desktop, run
+`sh ~/shrootkit --name work --resume` in the same host console. Check
+`shroot --print-library` and `shroot list` if the name isn't found. Resume
+keeps the installed base image and DNS settings; omit `--image` and `--dns`.
 
 For package, DNS, account and graphics options, run `sh ~/shrootkit --help`.
 For display and audio in MagicDesk, see [Linux in MagicDesk](https://github.com/mekhontsev/magicdesk/blob/develop/docs/shroot.md).
