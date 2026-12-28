@@ -3079,6 +3079,55 @@ write_settings() { echo "$gpu" > "$settings"; }
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual('en_GB.UTF-8', self.system_setup_call()[-6])
 
+    def test_guest_locale_survives_archive_regeneration(self):
+        setup = self.run_script('--print-system-setup').stdout
+        start = setup.index('if [ "$zone" != keep ]; then', setup.index('arch_mirror_fallback()'))
+        fragment = setup[start:setup.index('if [ -n "$new_user" ]; then', start)]
+        command = self.config_publisher(setup) + """
+family=$2 zone=keep locale_name=$1
+localedef() { printf '%s\\n' "$*" >> generated; }
+locale() { cat available; }
+""" + fragment.replace('/etc/', './')
+        (self.directory / 'profile.d').mkdir()
+        available = self.directory / 'available'
+        available.write_text('C.utf8\n')
+        gen = self.directory / 'locale.gen'
+        gen.write_text('en_US.UTF-8 UTF-8\n# ru_RU.UTF-8 UTF-8\n')
+        def run(choice, family='apt'):
+            subprocess.run(['sh', '-eu', '-c', command, 'sh', choice, family], cwd=self.directory,
+                           check=True, timeout=5)
+
+        run('ru_RU.UTF-8')
+        expected = 'en_US.UTF-8 UTF-8\nru_RU.UTF-8 UTF-8\n'
+        self.assertEqual(expected, gen.read_text())
+        # A previous installer generated only the binary locale, lost on upgrade.
+        gen.write_text('en_US.UTF-8 UTF-8\n')
+        run('keep')
+        self.assertEqual(expected, gen.read_text())
+        available.write_text('ru_RU.utf8\n')
+        run('keep')
+        self.assertEqual(expected, gen.read_text())
+        # Both Arch and Void ship compact comments. XBPS owns a different list.
+        original = '#ru_RU.UTF-8 UTF-8  \n#ru_RU ISO-8859-5\nen_US.UTF-8 UTF-8\n'
+        enabled = 'ru_RU.UTF-8 UTF-8\n#ru_RU ISO-8859-5\nen_US.UTF-8 UTF-8\n'
+        gen.write_text(original)
+        run('keep', 'pacman')
+        self.assertEqual(enabled, gen.read_text())
+        void = self.directory / 'default/libc-locales'
+        void.parent.mkdir()
+        void.write_text(original)
+        gen.write_text(original)
+        run('keep', 'xbps')
+        self.assertEqual(enabled, void.read_text())
+        self.assertEqual(original, gen.read_text())
+        gen.write_text(expected)
+        (self.directory / 'locale.conf').write_text('LANG=fr_FR.UTF-8\n')
+        run('keep')
+        self.assertEqual(expected, gen.read_text())
+        self.assertEqual('LANG=fr_FR.UTF-8\n', (self.directory / 'locale.conf').read_text())
+        self.assertEqual(['-i ru_RU -f UTF-8 ru_RU.UTF-8'] * 2,
+                         (self.directory / 'generated').read_text().splitlines())
+
     def test_explicit_locale_and_resume_do_not_follow_android_changes(self):
         for options, expected in ((('--locale', 'keep'), 'keep'),
                                   (('--locale', 'C.UTF-8'), 'C.UTF-8'),

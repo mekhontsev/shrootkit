@@ -8768,11 +8768,40 @@ if [ "$zone" != keep ]; then
     ln -sfn "/usr/share/zoneinfo/$zone" /etc/localtime
     printf '%s\n' "$zone" > /etc/timezone
 fi
-if [ "$locale_name" != keep ]; then
+# Register the selection with the same list that package upgrades regenerate.
+case "$family" in
+    apt|pacman|recovery) locale_list=/etc/locale.gen ;;
+    xbps) locale_list=/etc/default/libc-locales ;;
+    *) locale_list= ;;
+esac
+ensure_glibc_locale() (
+    name=$1
+    if ! locale -a | grep -Fxiq "${name%.UTF-8}.utf8"; then
+        localedef -i "${name%.UTF-8}" -f UTF-8 "$name"
+    fi
+    [ -f "$locale_list" ] && [ ! -L "$locale_list" ] || exit 0
+    if ! awk -v name="$name" '$1 == name && $2 == "UTF-8" { seen=1 } END { exit !seen }' "$locale_list"; then
+        publish_config "$locale_list" preserve - awk -v name="$name" '
+            !added && (($1 == "#" && $2 == name && $3 == "UTF-8") ||
+                       ($1 == "#" name && $2 == "UTF-8")) { print name, "UTF-8"; added=1; next }
+            { print }
+            END { if (!added) print name, "UTF-8" }
+        ' "$locale_list"
+    fi
+)
+if [ "$locale_name" = keep ]; then
+    # Repair missing data only for a retained, matching installer selection.
+    if [ -f "$locale_list" ] && [ -f /etc/locale.conf ]; then
+        saved=$(sed -nE 's/^LANG=([a-z]{2,3}_[A-Z]{2}\.UTF-8)$/\1/p' /etc/locale.conf)
+        if [ -n "$saved" ] && grep -Fxq "export LANG=$saved" /etc/profile.d/magicdesk-locale.sh 2>/dev/null; then
+            ensure_glibc_locale "$saved"
+        fi
+    fi
+else
     if [ "$locale_name" != C.UTF-8 ]; then
         language=${locale_name%%_*}
         case "$family" in
-            apt|pacman|recovery|zypper|xbps) localedef -i "${locale_name%.UTF-8}" -f UTF-8 "$locale_name" ;;
+            apt|pacman|recovery|zypper|xbps) ensure_glibc_locale "$locale_name" ;;
             dnf) packages "glibc-langpack-$language" ;;
             apk)
                 MUSL_LOCPATH=/usr/share/i18n/locales/musl locale -a | grep -Fqx "${locale_name%.UTF-8}" || {
