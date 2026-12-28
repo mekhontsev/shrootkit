@@ -52,6 +52,7 @@ SteamOS defaults to automatic GPU detection and a Wayland Plasma desktop.
   --print-nixos-setup [RELEASE]  Print the NixOS setup script without running it
   --print-nixos-module  Print the generated NixOS module
   --print-graphics-setup [keep]  Print the guest graphics setup or profile refresh
+  --print-video-source  Write the guest VA driver sources as a gzip tar archive
   --print-weston-setup  Print the guest Weston compatibility recipe
   --print-mesa-patch [turnip|panvk]    Print the driver's Mesa patch
   --print-mesa-source [turnip|panvk]   Print pinned source versions and SHA-256 values
@@ -6532,11 +6533,27 @@ FLATPAK_GL_PY
 mesa_environment() {
     cat <<'MESA_ENV'
 export LIBGL_DRIVERS_PATH="$_md_gpu/lib/dri" GBM_BACKENDS_PATH="$_md_gpu/lib/gbm"
-export __EGL_VENDOR_LIBRARY_FILENAMES="$_md_gpu/share/glvnd/egl_vendor.d/50_mesa.json"
 export __GLX_VENDOR_LIBRARY_NAME=${__GLX_VENDOR_LIBRARY_NAME-shrootkit}
 export VK_DRIVER_FILES="$_md_gpu/share/vulkan/icd.d/$_md_icd"
-export MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink LIBGL_KOPPER_DRI2=true
-unset LIBGL_ALWAYS_SOFTWARE _md_gpu _md_icd
+export MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=true
+if [ -n "$_md_video" ]; then
+    # A restricted process may read the system manifest but cannot open
+    # the private one or initialize Vulkan. Allow linear imports there.
+    export __EGL_VENDOR_LIBRARY_FILENAMES=/etc/glvnd/egl_vendor.d/10_magicdesk.json
+    unset GALLIUM_DRIVER SHROOT_RENDER_NODE
+    for _md_node in /sys/bus/pci/drivers/shroot/*/drm/renderD[0-9][0-9][0-9]; do
+        _md_node=/dev/dri/${_md_node##*/}
+        if [ -c "$_md_node" ]; then
+            export SHROOT_RENDER_NODE=$_md_node
+            break
+        fi
+    done
+    unset _md_node
+else
+    export __EGL_VENDOR_LIBRARY_FILENAMES="$_md_gpu/share/glvnd/egl_vendor.d/50_mesa.json"
+    export GALLIUM_DRIVER=zink
+fi
+unset LIBGL_ALWAYS_SOFTWARE _md_gpu _md_icd _md_video
 MESA_ENV
 }
 
@@ -6592,6 +6609,7 @@ PROVIDERS = {gpu.provider: gpu for gpu in (GPUContent('2404', 'core24'), GPUCont
 FORMAT = '4'
 MANGLER = '''_md_gpu=$COMPONENT_PATH
 _md_icd=@ICD@
+_md_video=
 export LD_LIBRARY_PATH="$_md_gpu/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 SNAP_GPU_PY
     mesa_environment
@@ -6882,7 +6900,7 @@ fi
 unset _md_owned _md_paths _md_kept _md_item MAGICDESK_GRAPHICS_LIBRARY_PATH
 unset MAGICDESK_MESA_PREFIX LIBGL_ALWAYS_SOFTWARE GALLIUM_DRIVER MESA_LOADER_DRIVER_OVERRIDE
 unset LIBGL_DRIVERS_PATH GBM_BACKENDS_PATH LIBGL_KOPPER_DRI2 __EGL_VENDOR_LIBRARY_FILENAMES VK_DRIVER_FILES VK_ICD_FILENAMES
-unset MESA_VK_WSI_DEBUG
+unset MESA_VK_WSI_DEBUG SHROOT_RENDER_NODE
 PROFILE
 }
 
@@ -6962,6 +6980,458 @@ GPU_CLIENTS
     cat <<'GPU_CLIENTS'
 SNAP_GPU_HELPER
 GPU_CLIENTS
+}
+
+# Source snapshot only. Both package formats build against the guest's libc.
+libva_url=https://codeload.github.com/intel/libva/tar.gz/refs/tags/2.24.1
+libva_sha=0b4a3649ee8d683b9cce2ef094df4fb039d276c0cef7e49337c43d3b297b9f42
+# BEGIN VIDEO SOURCE
+video_sha=df134ec71fbd4e0867ec4f69907d9d697c9b29b8f7222f79d88554af26909fb5
+video_archive() {
+    cat <<'VIDEO_SOURCE'
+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
+VIDEO_SOURCE
+}
+# END VIDEO SOURCE
+
+video_inputs() {
+    printf 'libva_url=%s\nlibva_sha=%s\nvideo_sha=%s\n' "$libva_url" "$libva_sha" "$video_sha"
+    cat <<'INPUTS'
+video_sources() (
+    base64 -d > "$1" <<'VIDEO_SOURCE'
+INPUTS
+    video_archive
+    cat <<'INPUTS'
+VIDEO_SOURCE
+    printf '%s  %s\n' "$video_sha" "$1" | sha256sum -c -
+)
+INPUTS
+}
+
+# The renderer and video stack are separate immutable builds. Only the
+# activation step below joins them into a single launch profile.
+video_build() {
+    video_inputs
+    cat <<'VIDEO_BUILD'
+build_video() (
+    if [ -e "$video_prefix" ]; then
+        [ "$(cat "$video_prefix/.complete")" = "$video_key" ] || exit 1
+        exit 0
+    fi
+    cache=/var/cache/magicdesk/video
+    mkdir -p "$cache" "${video_prefix%/*}"
+    stage=$(mktemp -d "${video_prefix%/*}/.build.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' 0
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    archive=$cache/$libva_sha.tar.gz
+    if ! printf '%s  %s\n' "$libva_sha" "$archive" | sha256sum -c - >/dev/null 2>&1; then
+        # EVENT_WAIT: a stalled source transfer fails before activation.
+        curl --fail --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 30 --speed-limit 1 --speed-time 60 --retry 3 \
+            --output "$archive.part" "$libva_url" </dev/null
+        printf '%s  %s\n' "$libva_sha" "$archive.part" | sha256sum -c -
+        mv "$archive.part" "$archive"
+    fi
+    video_sources "$stage/source.tar.gz"
+    tar --no-same-owner -xzf "$stage/source.tar.gz" -C "$stage"
+    sh "$stage/video/build-va.sh" "$archive" "$stage/output" "$jobs" </dev/null
+    printf '%s\n' "$video_key" > "$stage/output/.complete"
+    mv -T "$stage/output" "$video_prefix"
+)
+video_prefix=
+if [ "$gpu" != software ]; then
+    video_key=$(printf '%s\n' "$libva_sha" "$video_sha" | sha256sum)
+    video_key=${video_key%% *}
+    video_prefix=/opt/magicdesk/video/$video_key
+    build_video
+fi
+VIDEO_BUILD
+}
+
+# Application-side bus discovery. This is not a Mesa build input.
+render_discovery_packages() {
+    cat <<'DISCOVERY'
+    case "$family" in
+        apt|zypper) packages libpci3 ;;
+        apk|dnf) packages pciutils-libs ;;
+        pacman|recovery|xbps) packages pciutils ;;
+    esac
+DISCOVERY
 }
 
 # Hash compiler inputs, not the login profile or consumers of a completed Mesa.
@@ -7098,6 +7568,9 @@ select_graphics
 if [ "$gpu" = software ] && [ "$build_phase" = dependencies ]; then exit 0; fi
 if [ "$gpu" != software ]; then
     if [ "$build_phase" != build ]; then
+GPU_HEAD
+    if [ "${1:-}" != inputs ]; then render_discovery_packages; fi
+    cat <<'GPU_HEAD'
     case "$family" in
     apt) packages build-essential meson ccache ninja-build pkg-config \
         python3-mako python3-yaml python3-ply python3-packaging bison flex patch curl xz-utils glslang-tools \
@@ -7269,9 +7742,11 @@ mesa_profile() {
     [ "$(readlink "$glx")" = libGLX_mesa.so.0 ] || { echo "Conflicting GLX provider: $glx" >&2; exit 1; }
     reset_profile || exit 1
     printf 'export MAGICDESK_MESA_PREFIX=%s\n' "$prefix" || exit 1
+    printf 'export MAGICDESK_GRAPHICS_LIBRARY_PATH=%s/lib%s\n' "$prefix" "${video_prefix:+:$video_prefix/lib}" || exit 1
     printf '_md_icd=%s\n' "$icd" || exit 1
+    printf '_md_video=%s\n' "${video_prefix:+yes}" || exit 1
     cat <<'PROFILE'
-export LD_LIBRARY_PATH="$MAGICDESK_MESA_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$MAGICDESK_GRAPHICS_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 _md_gpu=$MAGICDESK_MESA_PREFIX
 GPU_BODY
     mesa_environment
@@ -7300,16 +7775,22 @@ GPU_BODY
 graphics_refresh() {
     cat <<'REFRESH'
 if [ -f /etc/magicdesk/mesa-prefix ]; then
-    prefix=$(cat /etc/magicdesk/mesa-prefix)
-    case "$prefix" in
-        /opt/magicdesk/mesa/*) ;;
-        *) echo "Not a managed Mesa profile: $prefix" >&2; exit 1 ;;
-    esac
-    case ${prefix#/opt/magicdesk/mesa/} in
-        ''|.*|*[!a-zA-Z0-9._-]*) echo 'Invalid Mesa build name.' >&2; exit 1 ;;
-    esac
-    [ -s "$prefix/.complete" ] && [ ! -L "$prefix" ] && [ ! -L "$prefix/lib" ] ||
-        { echo 'Incomplete or redirected Mesa profile.' >&2; exit 1; }
+    retained_prefix() (
+        saved=$(cat "/etc/magicdesk/$1-prefix") || exit 1
+        case "$saved" in
+            /opt/magicdesk/"$1"/*) ;;
+            *) echo "Not a managed $1 profile: $saved" >&2; exit 1 ;;
+        esac
+        case ${saved#/opt/magicdesk/"$1"/} in
+            ''|.*|*[!a-zA-Z0-9._-]*) echo "Invalid $1 build name." >&2; exit 1 ;;
+        esac
+        [ -s "$saved/.complete" ] && [ ! -L "$saved" ] && [ ! -L "$saved/lib" ] ||
+            { echo "Incomplete or redirected $1 profile." >&2; exit 1; }
+        printf '%s\n' "$saved"
+    )
+    prefix=$(retained_prefix mesa)
+    video_prefix=
+    if [ -f /etc/magicdesk/video-prefix ]; then video_prefix=$(retained_prefix video); fi
 REFRESH
     graphics_profile
     graphics_consumers
@@ -7322,8 +7803,9 @@ REFRESH
 
 graphics_setup() {
     [ "${1:-}" = inputs ] || mesa_inputs fhs
-    graphics_build
+    graphics_build "${1:-}"
     [ "${1:-}" != inputs ] || return 0
+    video_build
     graphics_consumers
     graphics_profile
     graphics_admission
@@ -7404,21 +7886,18 @@ DRIVER_MANIFESTS
         # musl retains pointers into the initial environment. Programs which
         # rewrite argv/environ (including Chromium's zygote) need system lookup
         # too, as do protected programs which cannot use LD_LIBRARY_PATH.
-        publish_config /etc/ld-musl-aarch64.path 644 - python3 - "$gpu" "${prefix:-}" <<'MUSL_GRAPHICS_PATH'
+        publish_config /etc/ld-musl-aarch64.path 644 - python3 - "$gpu" "${prefix:-}" "$video_prefix" <<'MUSL_GRAPHICS_PATH'
 from pathlib import Path
 import sys
 
 path = Path('/etc/ld-musl-aarch64.path')
-marker = Path('/etc/magicdesk/mesa-prefix')
-previous_prefix = marker.read_text().strip() if marker.is_file() else ''
-previous = previous_prefix + '/lib' if previous_prefix else None
-selected = sys.argv[2] + '/lib' if sys.argv[1] != 'software' else None
+markers = [Path('/etc/magicdesk/' + name + '-prefix') for name in ('mesa', 'video')]
+previous = {path.read_text().strip() + '/lib' for path in markers if path.is_file()}
+selected = [p + '/lib' for p in sys.argv[2:] if p] if sys.argv[1] != 'software' else []
 contents = path.read_text() if path.exists() else '/lib:/usr/local/lib:/usr/lib'
 paths = [item for item in contents.replace(':', '\n').split('\n')
-         if item and item not in (previous, selected)]
-if selected:
-    paths.insert(0, selected)
-print('\n'.join(paths))
+         if item and item not in previous and item not in selected]
+print('\n'.join(selected + paths))
 MUSL_GRAPHICS_PATH
     fi
 )
@@ -7431,10 +7910,9 @@ GPU_BODY
     graphics_build_record
     cat <<'GPU_BODY'
     publish_config /etc/magicdesk/mesa-prefix 644 - printf '%s\n' "$prefix"
-    if [ "$gpu" = turnip ]; then
-        mkdir -p /etc/shroot
-        publish_config /etc/shroot/render-node 644 - printf 'turnip-completion-v1\n'
-    fi
+    publish_config /etc/magicdesk/video-prefix 644 - printf '%s\n' "$video_prefix"
+    mkdir -p /etc/shroot
+    publish_config /etc/shroot/render-node 644 - printf 'dma-buf-completion-v1\n'
     mkdir -p /usr/share/flatpak/triggers
     cat > /usr/share/flatpak/triggers/magicdesk-gl.trigger <<'TRIGGER'
 #!/bin/sh
@@ -7442,7 +7920,8 @@ exec /usr/local/bin/magicdesk-flatpak-gl "$1"
 TRIGGER
     chmod 755 /usr/share/flatpak/triggers/magicdesk-gl.trigger
 else
-    rm -f /etc/magicdesk/mesa-prefix /etc/magicdesk/mesa-build.json
+    rm -f /etc/magicdesk/mesa-prefix /etc/magicdesk/mesa-build.json /etc/magicdesk/video-prefix
+    video_prefix=
 fi
 refresh_flatpak
 printf 'Graphics profile activated for new launches: %s\n' "$gpu"
@@ -7868,16 +8347,18 @@ let
     ''} $out/magicdesk-gl.trigger
   '';
   mesa = if privateMesa then pkgs.callPackage ./magicdesk-mesa.nix { inherit (settings) gpu; } else pkgs.mesa;
+  video = pkgs.callPackage ./magicdesk-video.nix {};
   glxProvider = pkgs.linkFarm "shrootkit-glx" [
     { name = "lib/libGLX_shrootkit.so.0"; path = "${mesa}/lib/libGLX_mesa.so.0"; }
   ];
   graphicsProfile = pkgs.writeText "magicdesk-graphics.sh" (builtins.readFile ./magicdesk-files/graphics-profile-reset.sh + ''
-    export MAGICDESK_GRAPHICS_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libglvnd pkgs.vulkan-loader mesa ]}${lib.optionalString privateMesa ":${glxProvider}/lib"}
+    export MAGICDESK_GRAPHICS_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libglvnd pkgs.vulkan-loader mesa ]}${lib.optionalString privateMesa ":${glxProvider}/lib:${video}/lib:${lib.getLib pkgs.pciutils}/lib"}
     export LD_LIBRARY_PATH=$MAGICDESK_GRAPHICS_LIBRARY_PATH''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
   '' + (if privateMesa then ''
     export MAGICDESK_MESA_PREFIX=${mesa}
     _md_gpu=$MAGICDESK_MESA_PREFIX
     _md_icd=${if settings.gpu == "panvk" then "panfrost" else "freedreno"}_icd.aarch64.json
+    _md_video=yes
   '' + builtins.readFile ./magicdesk-files/mesa-environment.sh else ''
     export LIBGL_DRIVERS_PATH=${mesa}/lib/dri
     export __EGL_VENDOR_LIBRARY_FILENAMES=${mesa}/share/glvnd/egl_vendor.d/50_mesa.json
@@ -8020,8 +8501,9 @@ in {
     '';
   } // lib.optionalAttrs privateMesa {
     "magicdesk/mesa-prefix".text = "${mesa}\n";
-  } // lib.optionalAttrs (settings.gpu == "turnip") {
-    "shroot/render-node".text = "turnip-completion-v1\n";
+    "magicdesk/video-prefix".text = "${video}\n";
+    "glvnd/egl_vendor.d/10_magicdesk.json".source = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json";
+    "shroot/render-node".text = "dma-buf-completion-v1\n";
   });
   # Stable XDG entry points for discovery without evaluating a login shell.
   system.activationScripts.magicdesk = lib.mkIf graphical {
@@ -8176,6 +8658,7 @@ nixos_setup() (
     graphics_selection
     graphics_admission
     mesa_inputs
+    video_inputs
     config_publication
     plasma_defaults
     cat <<'NIXOS_SETUP'
@@ -8284,6 +8767,24 @@ NIXOS_SETUP
     mesa_cache_support
     cat <<'NIXOS_SETUP'
 NIXOS_MESA_CACHE
+video_sources magicdesk-files/video.tar.gz
+printf '{ url = "%s"; sha256 = "%s"; }\n' "$libva_url" "$libva_sha" > magicdesk-files/libva.nix
+cat > magicdesk-video.nix <<'NIXOS_VIDEO'
+{ stdenv, fetchurl, meson, ninja, pkg-config, libdrm }:
+stdenv.mkDerivation {
+  name = "magicdesk-video";
+  src = fetchurl ((import ./magicdesk-files/libva.nix) // { name = "libva.tar.gz"; });
+  nativeBuildInputs = [ meson ninja pkg-config ];
+  buildInputs = [ libdrm ];
+  dontUnpack = true;
+  dontConfigure = true;
+  dontBuild = true;
+  installPhase = ''
+    tar -xzf ${./magicdesk-files/video.tar.gz}
+    sh video/build-va.sh "$src" "$out" "$NIX_BUILD_CORES"
+  '';
+}
+NIXOS_VIDEO
 if [ "$gpu" = turnip ] || [ "$gpu" = panvk ] || { [ "$gpu" = keep ] && [ -r /etc/magicdesk/mesa-prefix ]; }; then
     . ./magicdesk-files/mesa-cache.sh
     if getent group nixbld >/dev/null; then
@@ -9978,6 +10479,7 @@ if [ "$#" -ge 1 ] && [ "$1" = --print-nixos-setup ]; then
     nixos_setup "${2:-26.11}"; exit 0
 fi
 if [ "$#" = 1 ] && [ "$1" = --print-nixos-module ]; then nixos_module; exit 0; fi
+if [ "$#" = 1 ] && [ "$1" = --print-video-source ]; then video_archive | base64 -d; exit 0; fi
 if [ "$#" = 1 ] && [ "$1" = --print-graphics-setup ]; then graphics_setup; exit 0; fi
 if [ "$#" = 2 ] && [ "$1" = --print-graphics-setup ] && [ "$2" = keep ]; then
     config_publication

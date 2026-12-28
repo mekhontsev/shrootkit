@@ -405,7 +405,7 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         for name, recipe in recipes.items():
             with self.subTest(recipe=name):
                 commands = re.findall(r'^\s*(tar [^\n]+)$', recipe, re.M)
-                expected = 4 if name == 'mesa' else 1
+                expected = 5 if name == 'mesa' else 1
                 self.assertEqual(expected, len(commands), commands)
                 for command in commands:
                     self.assertIn('--no-same-owner', shlex.split(command))
@@ -3454,9 +3454,10 @@ locale() { cat available; }
                 result = self.run_script("--yes", "--name", "debian", "--resume", "--gpu", gpu, "--jobs", jobs)
                 self.assertEqual(0, result.returncode, result.stderr)
                 payload = Path(str(self.payload) + ".gpu")
-                build, marker, _ = payload.read_bytes().partition(b'publish_config /usr/local/bin/magicdesk-flatpak-gl ')
+                build, marker, _ = payload.read_bytes().partition(b'libva_url=')
                 self.assertTrue(marker)
-                common = build[build.index(b'publish_config() ('):]
+                discovery = self.script.read_bytes().split(b"<<'DISCOVERY'\n", 1)[1].split(b'DISCOVERY\n', 1)[0]
+                common = build[build.index(b'publish_config() ('):].replace(discovery, b'')
                 digest = hashlib.sha256(common).hexdigest()
                 stages = [c for c in self.calls() if '-s' in c and c[-3] == gpu]
                 self.assertEqual(2, len(stages))
@@ -3489,12 +3490,44 @@ locale() { cat available; }
                                                    '__GLX_VENDOR_LIBRARY_NAME-override'))
         self.assertNotEqual(payload, updated)
         self.assertEqual(digest, changed)
+        new_video, updated = generate(source.replace('libva_sha=', 'libva_sha=0', 1))
+        self.assertNotEqual(payload, updated)
+        self.assertEqual(digest, new_video)
+        discovery, updated = generate(source.replace('packages libpci3 ;;', 'packages other-pci ;;'))
+        self.assertNotEqual(payload, updated)
+        self.assertEqual(digest, discovery)
         rebuilt, _ = generate(source.replace('-Dgallium-drivers=zink,softpipe', '-Dgallium-drivers=zink'))
         for driver in digest:
             self.assertNotEqual(digest[driver], rebuilt[driver])
         refreshed, _ = generate(source.replace('-Dpanfrost-rust=false', '-Dpanfrost-rust=true'))
         self.assertEqual(digest['turnip'], refreshed['turnip'])
         self.assertNotEqual(digest['panvk'], refreshed['panvk'])
+
+    def test_video_inputs_shared_with_nixos_and_excluded_from_keep(self):
+        raw = subprocess.check_output(['sh', str(self.script), '--print-video-source'], env=self.environment)
+        with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as tar:
+            paths = {entry.name for entry in tar if entry.isfile()}
+            self.assertTrue({'video/build-va.sh', 'video/driver.cpp', 'video/libva-loader.patch',
+                             'video/protocol.h', 'shroot/include/shroot_render.h'} <= paths)
+            self.assertNotIn('video/decoder.c', paths)
+            subprocess.run(['sh', '-n'], input=tar.extractfile('video/build-va.sh').read(), check=True)
+        digest = hashlib.sha256(raw).hexdigest()
+        for option in ('--print-graphics-setup', '--print-nixos-setup'):
+            payload = self.run_script(option).stdout
+            self.assertIn('video_sha=' + digest, payload)
+            source = payload[payload.index('video_sha='):].split('\n)\n', 1)[0] + '\n)\n'
+            target = self.directory / 'input.tar.gz'
+            subprocess.run(['sh', '-eu', '-s', str(target)], input=source + 'video_sources "$1"\n',
+                           text=True, check=True, capture_output=True)
+            self.assertEqual(raw, target.read_bytes())
+            target.unlink()
+            corrupted = source.replace(digest, '0' * 64)
+            rejected = subprocess.run(['sh', '-eu', '-s', str(target)],
+                                      input=corrupted + 'video_sources "$1"\n',
+                                      text=True, capture_output=True)
+            self.assertNotEqual(0, rejected.returncode)
+            target.unlink()
+        self.assertNotIn(digest, self.run_script('--print-graphics-setup', 'keep').stdout)
 
     def test_all_distributions_share_gpu_patch_and_publishers(self):
         expected = self.run_script('--print-graphics-setup').stdout
@@ -3705,6 +3738,7 @@ locale() { cat available; }
         self.assertFalse((self.directory / 'unexpected-extraction').exists())
 
     def profile_recipe(self):
+        self.environment['video_prefix'] = str(self.directory / 'video')
         result = self.run_script("--yes", "--name", "debian", "--resume", "--gpu", "turnip")
         self.assertEqual(0, result.returncode, result.stderr)
         payload = Path(str(self.payload) + ".gpu").read_text()
@@ -3773,7 +3807,11 @@ echo "$gpu"
                     env=dict(self.environment, gpu='panvk', ID='debian', automatic=automatic,
                              prefix=str(prefix), profile=str(profile), work=str(self.directory), driver=driver))
                 self.assertEqual(run.returncode == 0, accepted, run.stderr)
-                self.assertFalse((self.directory / 'etc-shroot/render-node').exists())
+                marker = self.directory / 'etc-shroot/render-node'
+                if accepted and driver == 'PANVK':
+                    self.assertEqual('dma-buf-completion-v1\n', marker.read_text())
+                else:
+                    self.assertFalse(marker.exists())
                 if not accepted:
                     self.assertEqual(profile.read_text(), 'previous\n')
                     self.assertEqual(record.read_text(), 'previous\n')
@@ -3809,7 +3847,9 @@ echo "$gpu"
                 self.assertFalse(Path((self.directory / 'probe-runtime').read_text()).exists())
                 if accepted:
                     self.assertIn("MESA_LOADER_DRIVER_OVERRIDE=zink", profile.read_text())
-                    self.assertEqual('turnip-completion-v1\n', (self.directory / 'etc-shroot/render-node').read_text())
+                    self.assertEqual('dma-buf-completion-v1\n', (self.directory / 'etc-shroot/render-node').read_text())
+                    self.assertEqual(str(self.directory / 'video') + '\n',
+                                     (self.directory / 'etc-magicdesk/video-prefix').read_text())
                     for path, name in (('etc-vulkan/icd.d/magicdesk.aarch64.json', 'libvulkan_freedreno.so'),
                                        ('etc-glvnd/egl_vendor.d/10_magicdesk.json', 'libEGL_mesa.so.0')):
                         manifest = self.directory / path
@@ -3823,9 +3863,61 @@ echo "$gpu"
                         env=dict(environment, GALLIUM_DRIVER="zink"),
                         capture_output=True, text=True, timeout=5)
                     self.assertEqual(0, activated.returncode, activated.stderr)
-                    self.assertEqual("zink|zink|" + str(prefix / 'lib/gbm'), activated.stdout)
+                    self.assertEqual("zink|unset|" + str(prefix / 'lib/gbm'), activated.stdout)
                 else:
                     self.assertEqual("previous profile\n", profile.read_text())
+
+    def test_render_discovery_dependencies(self):
+        setup = self.run_script('--print-graphics-setup').stdout
+        begin = setup.index('    case "$family" in\n        apt|zypper) packages libpci3')
+        dependencies = setup[begin:setup.index('\n    esac', begin) + len('\n    esac')]
+        for family, package in (('apt', 'libpci3'), ('zypper', 'libpci3'), ('apk', 'pciutils-libs'),
+                                ('dnf', 'pciutils-libs'), ('pacman', 'pciutils'),
+                                ('recovery', 'pciutils'), ('xbps', 'pciutils')):
+            with self.subTest(family=family):
+                result = subprocess.check_output(['sh', '-eu', '-c',
+                    'packages() { echo "$@"; }\n' + dependencies],
+                    env=dict(self.environment, family=family), text=True, timeout=5)
+                self.assertEqual(result.strip(), package)
+        self.assertIn('lib.getLib pkgs.pciutils', self.run_script('--print-nixos-module').stdout)
+        for payload in (setup, self.run_script('--print-graphics-setup', 'keep').stdout):
+            self.assertNotIn('--hardware-video-device-path', payload)
+
+    def test_video_profile_discovers_current_node_and_preserves_graphics_only_profiles(self):
+        setup = self.run_script('--print-nixos-setup').stdout
+        profile = setup.split("<<'NIXOS_MESA_ENV'\n", 1)[1].split('\nNIXOS_MESA_ENV\n', 1)[0]
+        self.assertIn(profile, self.run_script('--print-graphics-setup').stdout)
+        self.assertIn('"glvnd/egl_vendor.d/10_magicdesk.json".source = "${mesa}/share/glvnd/egl_vendor.d/50_mesa.json"',
+                      self.run_script('--print-nixos-module').stdout)
+        for driver in ('turnip', 'panvk'):
+            patch = self.run_script('--print-mesa-patch', driver).stdout
+            self.assertIn('getenv("SHROOT_RENDER_NODE")', patch)
+            self.assertIn('drmGetVersion(fd)', patch)
+            self.assertIn('caps->dmabuf = DRM_PRIME_CAP_IMPORT', patch)
+
+        devices = self.directory / 'dri'
+        drivers = self.directory / 'drivers'
+        nodes = drivers / 'shroot' / '0000:01:07.0' / 'drm'
+        devices.mkdir()
+        nodes.mkdir(parents=True)
+        (drivers / 'other' / '0000:00:00.0' / 'drm' / 'renderD128').mkdir(parents=True)
+        (devices / 'renderD128').symlink_to('/dev/null')
+        (devices / 'renderD137').symlink_to('/dev/null')
+        profile = profile.replace('/sys/bus/pci/drivers', str(drivers)).replace('/dev/dri', str(devices))
+        def activate(video):
+            result = subprocess.run(['sh', '-eu', '-c', profile + '\n'
+                'printf "%s|%s|%s" "${SHROOT_RENDER_NODE-unset}" "${GALLIUM_DRIVER-unset}" '
+                '"$__EGL_VENDOR_LIBRARY_FILENAMES"'], text=True, capture_output=True, check=True, timeout=5,
+                env=dict(self.environment, _md_gpu='/private', _md_icd='mesa.json', _md_video=video,
+                         GALLIUM_DRIVER='zink', SHROOT_RENDER_NODE='/stale'))
+            return result.stdout
+        egl = '/etc/glvnd/egl_vendor.d/10_magicdesk.json'
+        self.assertEqual('unset|unset|' + egl, activate('yes'))
+        (nodes / 'renderD137').mkdir()
+        self.assertEqual(str(devices / 'renderD137') + '|unset|' + egl, activate('yes'))
+        (devices / 'renderD137').unlink()
+        self.assertEqual('unset|unset|' + egl, activate('yes'))
+        self.assertTrue(activate('').endswith('|zink|/private/share/glvnd/egl_vendor.d/50_mesa.json'))
 
     def test_glx_dispatch_is_profile_local_and_preserves_overrides(self):
         recipe = self.profile_recipe()
@@ -3867,7 +3959,7 @@ echo "$gpu"
         payload = self.run_script('--print-graphics-setup', 'keep').stdout
         root = self.directory / 'refresh'
         for path in ('/var/lib/magicdesk', '/var/lib/flatpak', '/etc/magicdesk', '/etc/profile.d',
-                     '/usr/local/bin', '/opt/magicdesk/mesa'):
+                     '/usr/local/bin', '/opt/magicdesk'):
             (root / path[1:]).mkdir(parents=True)
             payload = payload.replace(path, str(root / path[1:]))
         prefix = root / 'opt/magicdesk/mesa/26.2.3-existing'
@@ -3903,6 +3995,13 @@ echo "$gpu"
         refresh()
         self.assertIn('panfrost_icd.aarch64.json', profile.read_text())
         self.assertNotIn('freedreno', profile.read_text())
+        video = root / 'opt/magicdesk/video/current'
+        (root / 'etc/magicdesk/video-prefix').write_text(str(video) + '\n')
+        refresh(False)
+        video.mkdir(parents=True)
+        (video / '.complete').write_text('existing\n')
+        refresh()
+        self.assertIn(f'{prefix}/lib:{video}/lib', profile.read_text())
         published = profile.stat()
         marker.write_text(str(prefix) + '/../../other\n')
         refresh(False)
@@ -3933,20 +4032,25 @@ echo "$gpu"
         self.assertFalse(lookup.exists())
         (self.directory / 'musl-loader').touch()
         defaults = ['/lib', '/usr/local/lib', '/usr/lib']
+        owned = [str(prefix / 'lib'), str(self.directory / 'video/lib')]
         activate()
-        self.assertEqual([str(prefix / 'lib'), *defaults], lookup.read_text().splitlines())
+        self.assertEqual([*owned, *defaults], lookup.read_text().splitlines())
         self.assertEqual(0o644, lookup.stat().st_mode & 0o777)
         activate()
-        self.assertEqual([str(prefix / 'lib'), *defaults], lookup.read_text().splitlines())
+        self.assertEqual([*owned, *defaults], lookup.read_text().splitlines())
+        video = self.directory / 'etc-magicdesk/video-prefix'
+        activate(video_prefix=str(self.directory / 'changed'))
+        self.assertEqual([owned[0], str(self.directory / 'changed/lib'), *defaults], lookup.read_text().splitlines())
 
         marker.write_text('/opt/previous\n')
         lookup.write_text('/custom:/opt/previous/lib:/lib\n/other:/usr/lib\n')
         activate()
-        self.assertEqual([str(prefix / 'lib'), '/custom', '/lib', '/other', '/usr/lib'],
+        self.assertEqual([*owned, '/custom', '/lib', '/other', '/usr/lib'],
                          lookup.read_text().splitlines())
         activate(gpu='software')
         self.assertEqual(['/custom', '/lib', '/other', '/usr/lib'], lookup.read_text().splitlines())
         self.assertFalse(marker.exists())
+        self.assertFalse(video.exists())
         self.assertFalse(lookup.with_name(lookup.name + '.new').exists())
 
         # A failed driver probe cannot publish a new system lookup path.

@@ -75,6 +75,36 @@ On Wayland, Turnip prefers DMA-BUF. If the compositor does not offer
 `linux-dmabuf` v3 or newer, it can present GPU-rendered frames through
 `wl_shm` instead. PanVK on Kbase uses shared-memory presentation by default.
 
+Both hardware profiles build a private VA-API stack for video decoding.
+The driver requires a Shroot render node and a compatible host provider.
+Selecting a GPU does not guarantee video acceleration. The distribution's
+libraries are not overwritten. Use an explicit hardware profile on resume
+to install the stack. Mesa and the video libraries have independent build
+keys: changing only the decoder does not rebuild Mesa. On FHS systems
+`keep` refreshes the installed profile without building new libraries.
+
+In a new graphical session, `SHROOT_RENDER_NODE` identifies Shroot's
+queue-capable render node, if present. Its number can vary. With `vainfo` installed,
+check the actual VA profiles with:
+
+```sh
+vainfo --display drm --device "$SHROOT_RENDER_NODE"
+```
+
+Start applications normally. The hardware profile includes libpci for
+applications that match DRM render nodes to a PCI device. No browser flags
+or launcher changes are installed. Browser builds and codecs differ; check
+the active decoder during playback in `chrome://media-internals`.
+
+Zink remains the preferred renderer. A process that cannot initialize
+Vulkan can import linear DMA-BUFs through softpipe. Hardware decoding,
+rendering and presentation are separate capabilities.
+
+Inspect the bundled driver with `sh shrootkit --print-video-source | tar -tzf -`.
+To refresh it from a MagicDesk checkout containing Shroot, run
+`python3 tools/video_source.py /path/to/magicdesk` in the ShrootKit repository.
+Append `--check` to verify the source snapshot without updating it.
+
 To update an existing environment, replace `work` with its name and run
 the command for your GPU:
 
