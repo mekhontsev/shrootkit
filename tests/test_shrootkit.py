@@ -3405,6 +3405,16 @@ locale() { cat available; }
         self.assertNotIn('MDWSI', patch)
         self.assertNotIn('+   wsi_device->sw =', patch)
 
+    def test_zink_kms_requires_prime_import_not_just_a_render_fd(self):
+        for driver in ("turnip", "panvk"):
+            patch = self.run_script("--print-mesa-patch", driver).stdout
+            screen = patch.split("+++ b/src/gallium/drivers/zink/zink_screen.c\n")[1].split("\n--- ", 1)[0]
+            resource = patch.split("+++ b/src/gallium/drivers/zink/zink_resource.c\n")[1].split("\n--- ", 1)[0]
+            self.assertIn("drmGetCap(fd, DRM_CAP_PRIME,", screen)
+            self.assertIn("DRM_PRIME_CAP_IMPORT", screen)
+            self.assertIn("WINSYS_HANDLE_TYPE_KMS && !screen->kms_import", resource)
+            self.assertNotIn("drmGetCap", resource)
+
     def test_wayland_presentation_uses_one_transport_per_display(self):
         patch = self.run_script('--print-mesa-patch').stdout
         header = '--- a/src/vulkan/wsi/wsi_common_wayland.c\n'

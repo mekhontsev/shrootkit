@@ -332,6 +332,9 @@ mesa_patch() {
 Explicitly selected Zink uses Kopper without a DRM render node.
 Non-DRM EGL devices follow the actual Gallium renderer's acceleration and UUID,
 including surfaceless contexts. Software drivers remain software devices.
+An optional render queue enables buffer discovery independently of GPU command
+submission. Prefer Zink but allow linear software import in clients without Vulkan.
+KMS handle export requires PRIME import on the DRM node, not just Vulkan DMA-BUF support.
 KGSL calibrated timestamps use the kernel timestamp ioctl when available;
 unsupported kernels do not advertise that extension. Queue queries are unchanged.
 GLX loader capabilities follow the effective backend when Kopper is disabled.
@@ -644,7 +647,26 @@ PATCH
 
 --- a/src/egl/main/egldevice.c
 +++ b/src/egl/main/egldevice.c
-@@ -79,8 +79,8 @@
+@@ -26,8 +26,10 @@
+  **************************************************************************/
+
+ #ifdef HAVE_LIBDRM
+ #include <xf86drm.h>
++#include <fcntl.h>
++#include <unistd.h>
+ #endif
+ #include "util/compiler.h"
+ #include "util/macros.h"
+ #include "util/u_debug.h"
+@@ -43,6 +45,7 @@
+    _EGLDevice *Next;
+
+    const char *extensions;
++   char discovery[sizeof("/dev/dri/renderD000")];
+
+    EGLBoolean MESA_device_software;
+    EGLBoolean EXT_device_drm;
+@@ -79,8 +82,8 @@
        dev_list = dev_list->Next;
 
  #ifdef HAVE_LIBDRM
@@ -655,7 +677,7 @@ PATCH
  #endif
        free(dev->device_info.vendor_name);
        free(dev->device_info.renderer_name);
-@@ -115,6 +115,32 @@
+@@ -115,6 +118,55 @@
     .EXT_device_type = EGL_TRUE,
  };
 
@@ -680,6 +702,29 @@ PATCH
 +   if (dev) {
 +      memcpy(dev->device_info.device_uuid, uuid, EGL_UUID_SIZE);
 +      dev->extensions = "";
++#ifdef HAVE_LIBDRM
++      /* This node shares buffers with the device. It does not provide
++       * the device's GPU command stream or a KMS primary node. */
++      const char *node = getenv("SHROOT_RENDER_NODE");
++      const char prefix[] = "/dev/dri/renderD";
++      if (node && !strncmp(node, prefix, sizeof(prefix) - 1) &&
++          strlen(node) == sizeof(dev->discovery) - 1 &&
++          strspn(node + sizeof(prefix) - 1, "0123456789") == 3) {
++         int fd = open(node, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++         if (fd >= 0) {
++            drmVersionPtr v = drmGetVersion(fd);
++            if (v && v->name_len == 6 && !memcmp(v->name, "shroot", 6) &&
++                v->version_major == 1 && v->version_minor >= 1) {
++               memcpy(dev->discovery, node, sizeof(dev->discovery));
++               dev->EXT_device_drm_render_node = EGL_TRUE;
++               dev->extensions = "EGL_EXT_device_drm_render_node";
++            }
++            if (v)
++               drmFreeVersion(v);
++            close(fd);
++         }
++      }
++#endif
 +   }
 +   simple_mtx_unlock(_eglGlobal.Mutex);
 +   return dev;
@@ -688,7 +733,7 @@ PATCH
  #ifdef HAVE_LIBDRM
  extern const _EGLDriver _eglDriver;
  /*
-@@ -145,8 +171,8 @@
+@@ -145,8 +197,8 @@
     while (dev->Next) {
        dev = dev->Next;
 
@@ -699,7 +744,7 @@ PATCH
           return 1;
     }
 
-@@ -351,10 +377,8 @@
+@@ -351,10 +403,8 @@
  {
  #ifdef HAVE_LIBDRM
     drmDevicePtr device = _eglDeviceDrm(dev);
@@ -712,7 +757,16 @@ PATCH
  #endif
 
     switch (name) {
-@@ -457,6 +481,11 @@
+@@ -373,6 +423,8 @@
+       break;
+ #endif
+    case EGL_DRM_RENDER_NODE_FILE_EXT:
++      if (dev->discovery[0])
++         return dev->discovery;
+       if (!_eglDeviceSupports(dev, _EGL_DEVICE_DRM_RENDER_NODE))
+          break;
+ #ifdef HAVE_LIBDRM
+@@ -457,6 +509,11 @@
     assert(_eglDeviceSupports(dev, _EGL_DEVICE_SOFTWARE));
     count++;
 
@@ -1002,6 +1056,16 @@ PATCH
  }
 
  static inline int
+@@ -4020,5 +4067,9 @@
+    ret->drm_fd = os_dupfd_cloexec(fd);
+ #ifdef HAVE_LIBDRM
++   /* A discovery node need not implement GEM. DMA-BUF FDs still use Vulkan. */
++   uint64_t prime = 0;
++   ret->kms_import = ret->drm_fd >= 0 && drmGetCap(fd, DRM_CAP_PRIME, &prime) == 0 &&
++                     (prime & DRM_PRIME_CAP_IMPORT);
+    ret->ro = ro;
+ #else
+    assert(!ro);
 
 --- a/src/gallium/drivers/zink/zink_types.h
 +++ b/src/gallium/drivers/zink/zink_types.h
@@ -1023,6 +1087,14 @@ PATCH
     const char *vendor_name;
     const char *device_name;
 
+@@ -1477,5 +1481,6 @@
+
+    bool device_lost;
++   bool kms_import;
+    int drm_fd;
+ #ifdef HAVE_LIBDRM
+    struct renderonly *ro;
+
 --- a/src/gallium/drivers/zink/zink_resource.c
 +++ b/src/gallium/drivers/zink/zink_resource.c
 @@ -47,6 +47,7 @@
@@ -1043,10 +1115,62 @@ PATCH
  #ifdef HAVE_LIBDRM
     if (res->ro_scanout)
        renderonly_scanout_destroy(res->ro_scanout, screen->ro);
+@@ -2289,5 +2293,5 @@
+ #if !defined(_WIN32)
+-      if (whandle->type == WINSYS_HANDLE_TYPE_KMS && screen->drm_fd == -1) {
++      if (whandle->type == WINSYS_HANDLE_TYPE_KMS && !screen->kms_import) {
+          whandle->handle = -1;
+       } else {
+          if (!res->obj->exportable) {
 
 --- a/src/gallium/winsys/sw/dri/dri_sw_winsys.c
 +++ b/src/gallium/winsys/sw/dri/dri_sw_winsys.c
-@@ -425,7 +425,8 @@
+@@ -51,4 +51,7 @@
+ #include "frontend/sw_winsys.h"
+ #include "dri_sw_winsys.h"
++#ifdef HAVE_LIBDRM
++#include <drm_fourcc.h>
++#endif
+
+
+@@ -319,10 +322,33 @@
+ {
+ #if DETECT_OS_POSIX
++#ifdef HAVE_LIBDRM
++   if (whandle->modifier != DRM_FORMAT_MOD_INVALID &&
++       whandle->modifier != DRM_FORMAT_MOD_LINEAR)
++      return NULL;
++#endif
++   struct stat st;
++   uint64_t rows = util_format_get_nblocksy(templ->format, templ->height0);
++   unsigned row = util_format_get_stride(templ->format, templ->width0);
++   if (whandle->type != WINSYS_HANDLE_TYPE_FD || whandle->offset > INT_MAX ||
++       whandle->stride < row || !rows || !row ||
++       fstat(whandle->handle, &st) || st.st_size <= 0 ||
++       whandle->offset + rows * whandle->stride > (uint64_t)st.st_size)
++      return NULL;
+    int fd = os_dupfd_cloexec(whandle->handle);
+-   struct sw_displaytarget *sw = dri_sw_displaytarget_create(winsys, templ->usage, templ->format, templ->width0, templ->height0, 64, NULL, stride);
+-   struct dri_sw_displaytarget *dri_sw_dt = dri_sw_displaytarget(sw);
++   if (fd < 0)
++      return NULL;
++   struct dri_sw_displaytarget *dri_sw_dt = CALLOC_STRUCT(dri_sw_displaytarget);
++   if (!dri_sw_dt) {
++      close(fd);
++      return NULL;
++   }
++   dri_sw_dt->format = templ->format;
++   dri_sw_dt->width = templ->width0;
++   dri_sw_dt->height = templ->height0;
++   dri_sw_dt->shmid = -1;
++   *stride = dri_sw_dt->stride = whandle->stride;
+    dri_sw_dt->fd = fd;
+    dri_sw_dt->offset = whandle->offset;
+-   return sw;
++   return (struct sw_displaytarget *)dri_sw_dt;
+ #else
+    assert(0);
+@@ -425,7 +451,8 @@
     ws->base.displaytarget_map = dri_sw_displaytarget_map;
     ws->base.displaytarget_unmap = dri_sw_displaytarget_unmap;
 
@@ -1056,6 +1180,42 @@ PATCH
 
     return &ws->base;
  }
+
+--- a/src/gallium/drivers/softpipe/sp_screen.c
++++ b/src/gallium/drivers/softpipe/sp_screen.c
+@@ -41,4 +41,7 @@
+
+ #include "frontend/sw_winsys.h"
++#ifdef HAVE_LIBDRM
++#include <xf86drm.h>
++#endif
+ #include "tgsi/tgsi_exec.h"
+
+@@ -254,4 +257,8 @@
+
+    u_init_pipe_screen_caps(&sp_screen->base, 0);
++#ifdef HAVE_LIBDRM
++   if (!sp_screen->winsys->get_fd && sp_screen->winsys->displaytarget_from_handle)
++      caps->dmabuf = DRM_PRIME_CAP_IMPORT;
++#endif
+
+    caps->npot_textures = true;
+
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -75,6 +75,12 @@
+    UNUSED bool only_sw = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
+    const char *drivers[] = {
+       (sw_vk ? "" : debug_get_option("GALLIUM_DRIVER", "")),
++#if defined(GALLIUM_ZINK)
++      /* Prefer the loader's selection without making the software fallback
++       * depend on whether this process can also initialize Vulkan. */
++      !sw_vk && !only_sw && !strcmp(debug_get_option("MESA_LOADER_DRIVER_OVERRIDE", ""), "zink")
++         ? "zink" : "",
++#endif
+ #if defined(GALLIUM_D3D12)
+       (sw_vk || only_sw) ? "" : "d3d12",
+ #endif
 
 PATCH
     # Kbase already uses CPU-visible presentation without a DRM render node.
