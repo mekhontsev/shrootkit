@@ -340,26 +340,35 @@ if os.environ.get("TEST_FAIL") == stage and "MAGICDESK_BUILD_PHASE=dependencies"
         self.assertFalse(any(c[:2] == ['image', 'backup'] for c in self.calls()))
         self.assertFalse(any('MAGICDESK_BUILD_PHASE=build' in c for c in self.calls()))
 
+    def source_build_steps(self, script, family, phase):
+        start = script.index('    if [ "$build_phase" != build ]; then')
+        marker = '    [ "$build_phase" != dependencies ] || exit 0'
+        end = script.index(marker, start) + len(marker)
+        # Record transactions and argument boundaries without installing host packages.
+        command = r'''packages() { printf 'packages'; printf '\t%s' "$@"; printf '\n'; }
+''' + script[start:end] + '\necho compile\n'
+        result = subprocess.run(['sh', '-eu', '-c', command], capture_output=True, text=True, timeout=5,
+                                env=dict(self.environment, family=family, ID='debian',
+                                         gpu='turnip', build_phase=phase))
+        self.assertEqual(0, result.returncode, result.stderr)
+        return [line.split('\t') for line in result.stdout.splitlines()]
+
+    def graphics_packages(self, setup, family):
+        steps = self.source_build_steps(setup, family, 'dependencies')
+        self.assertEqual([step[0] for step in steps], ['packages'])
+        return steps[0][1:]
+
     def test_source_build_phases_separate_packages_from_compilers(self):
         result = self.run_script('--yes', '--resume', '--name', 'work', '--gui', 'plasma', '--gpu', 'turnip')
         self.assertEqual(0, result.returncode, result.stderr)
         for suffix in ('.gpu', '.kwin'):
             script = Path(str(self.payload) + suffix).read_text()
-            start = script.index('    if [ "$build_phase" != build ]; then')
-            end_marker = '    [ "$build_phase" != dependencies ] || exit 0'
-            end = script.index(end_marker, start) + len(end_marker)
-            fragment = ('set -eu\npackages() { printf "packages\\n"; }\n'
-                        + script[start:end] + '\nprintf "compile\\n"\n')
             for family in ('apt', 'recovery'):
-                for phase, expected in (('all', 'packages\ncompile\n'),
-                                        ('dependencies', 'packages\n'), ('build', 'compile\n')):
+                for phase, expected in (('all', ['packages', 'compile']),
+                                        ('dependencies', ['packages']), ('build', ['compile'])):
                     with self.subTest(recipe=suffix, family=family, phase=phase):
-                        result = subprocess.run(['sh', '-c', fragment], capture_output=True,
-                                                text=True, timeout=5,
-                                                env={**os.environ, 'family': family, 'ID': 'debian',
-                                                     'gpu': 'turnip', 'build_phase': phase})
-                        self.assertEqual(0, result.returncode, result.stderr)
-                        self.assertEqual(expected, result.stdout)
+                        steps = self.source_build_steps(script, family, phase)
+                        self.assertEqual(expected, [step[0] for step in steps])
 
     @unittest.skipUnless(hasattr(os, 'getuid'), 'POSIX file ownership required')
     def test_source_extraction_ignores_archive_owners_but_preserves_build_inputs(self):
@@ -1453,8 +1462,6 @@ packages ninja meson pkgconf
     def test_package_families_declare_mesa_tools_and_python_packaging(self):
         self.assertEqual(0, self.run_script('--yes', '--gpu', 'turnip').returncode)
         setup = Path(str(self.payload) + '.gpu').read_text()
-        start = setup.index('    case "$family" in\n    apt) packages build-essential')
-        end = setup.index('\n    esac', start) + len('\n    esac')
         for family, required in [('apt', {'python3-packaging'}),
                                  ('apk', {'py3-packaging'}),
                                  ('dnf', {'python3-packaging'}),
@@ -1463,11 +1470,8 @@ packages ninja meson pkgconf
                                  ('zypper', {'python3-packaging', 'glslang-devel', 'python3-Mako', 'vulkan-tools'}),
                                  ('xbps', {'python3-packaging', 'glslang', 'python3-Mako', 'Vulkan-Headers', 'Vulkan-Tools'})]:
             with self.subTest(family=family):
-                command = 'family=' + family + '\npackages() { printf "%s\\n" "$@"; }\n' + setup[start:end]
-                # EVENT_WAIT: dependency selection exits without installing host packages.
-                result = subprocess.run(['sh', '-eu', '-c', command], capture_output=True, text=True, timeout=5)
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertTrue(required <= set(result.stdout.splitlines()), result.stdout)
+                packages = self.graphics_packages(setup, family)
+                self.assertTrue(required | {'ccache', 'meson'} <= set(packages), packages)
 
     def test_desktop_entry_refresh_preserves_selection_and_distribution_entries(self):
         self.assertEqual(0, self.run_script('--yes').returncode)
@@ -3548,7 +3552,8 @@ locale() { cat available; }
 
     def test_alpine_graphics_uses_available_development_packages(self):
         graphics = self.run_script('--print-graphics-setup').stdout
-        alpine = graphics.split('apk) packages build-base')[1].split(';;')[0]
+        alpine = self.graphics_packages(graphics, 'apk')
+        self.assertIn('build-base', alpine)
         self.assertIn('mesa-dev', alpine)
         self.assertNotIn('libglvnd-dev', alpine)
         self.assertIn('prepare_glvnd\n', graphics)
@@ -3566,8 +3571,6 @@ locale() { cat available; }
         self.assertNotIn('CCACHE_SLOPPINESS', nix)
         self.assertIn('CCACHE_DISABLE=1', nix)
         self.assertNotIn('extra-sandbox-paths', nix)
-        for frontend in ('apt', 'apk', 'dnf', 'pacman|recovery', 'zypper', 'xbps'):
-            self.assertRegex(fhs, re.escape(frontend) + r'\) packages [^\n]*\bccache\b')
 
     @unittest.skipUnless(shutil.which('ccache') and shutil.which('cc'), 'Requires ccache and a C compiler')
     def test_mesa_cache_reuses_only_matching_compilations(self):
@@ -3869,19 +3872,13 @@ echo "$gpu"
 
     def test_render_discovery_dependencies(self):
         setup = self.run_script('--print-graphics-setup').stdout
-        begin = setup.index('    if [ "$build_phase" != build ]; then')
-        dependencies = setup[begin:setup.index('    [ "$build_phase" != dependencies ] || exit 0', begin)]
         for family, package in (('apt', 'libpci3'), ('zypper', 'libpci3'), ('apk', 'pciutils-libs'),
                                 ('dnf', 'pciutils-libs'), ('pacman', 'pciutils'),
                                 ('recovery', 'pciutils'), ('xbps', 'pciutils')):
             with self.subTest(family=family):
-                result = subprocess.check_output(['sh', '-eu', '-c',
-                    'packages() { printf "%s\\n" "$*"; }\n' + dependencies],
-                    env=dict(self.environment, family=family, gpu='turnip', build_phase='dependencies'),
-                    text=True, timeout=5)
-                self.assertEqual(len(result.splitlines()), 1)
-                self.assertIn('meson', result.split())
-                self.assertEqual(result.split().count(package), 1)
+                packages = self.graphics_packages(setup, family)
+                self.assertIn('meson', packages)
+                self.assertEqual(packages.count(package), 1)
         self.assertIn('lib.getLib pkgs.pciutils', self.run_script('--print-nixos-module').stdout)
         for payload in (setup, self.run_script('--print-graphics-setup', 'keep').stdout):
             self.assertNotIn('--hardware-video-device-path', payload)
