@@ -7423,13 +7423,14 @@ fi
 VIDEO_BUILD
 }
 
-# Application-side bus discovery. This is not a Mesa build input.
+# Append application-side bus discovery to the same install transaction.
+# These runtime packages do not participate in the Mesa build key.
 render_discovery_packages() {
     cat <<'DISCOVERY'
     case "$family" in
-        apt|zypper) packages libpci3 ;;
-        apk|dnf) packages pciutils-libs ;;
-        pacman|recovery|xbps) packages pciutils ;;
+        apt|zypper) set -- "$@" libpci3 ;;
+        apk|dnf) set -- "$@" pciutils-libs ;;
+        pacman|recovery|xbps) set -- "$@" pciutils ;;
     esac
 DISCOVERY
 }
@@ -7568,11 +7569,8 @@ select_graphics
 if [ "$gpu" = software ] && [ "$build_phase" = dependencies ]; then exit 0; fi
 if [ "$gpu" != software ]; then
     if [ "$build_phase" != build ]; then
-GPU_HEAD
-    if [ "${1:-}" != inputs ]; then render_discovery_packages; fi
-    cat <<'GPU_HEAD'
     case "$family" in
-    apt) packages build-essential meson ccache ninja-build pkg-config \
+    apt) set -- build-essential meson ccache ninja-build pkg-config \
         python3-mako python3-yaml python3-ply python3-packaging bison flex patch curl xz-utils glslang-tools \
         libdrm-dev libexpat1-dev libzstd-dev zlib1g-dev libelf-dev \
         libwayland-dev libwayland-egl-backend-dev wayland-protocols libglvnd-dev libvulkan-dev vulkan-tools mesa-utils \
@@ -7580,26 +7578,30 @@ GPU_HEAD
         libxrandr-dev libxshmfence-dev libxcb-glx0-dev libxcb-randr0-dev \
         libxcb-shm0-dev libxcb-dri3-dev libxcb-present-dev libxcb-sync-dev \
         libxcb-xfixes0-dev ;;
-    apk) packages build-base meson ccache ninja pkgconf python3 py3-mako py3-yaml py3-ply py3-packaging bison flex \
+    apk) set -- build-base meson ccache ninja pkgconf python3 py3-mako py3-yaml py3-ply py3-packaging bison flex \
         patch curl xz glslang-dev linux-headers libdrm-dev expat-dev zstd-dev zlib-dev elfutils-dev \
         wayland-dev wayland-protocols mesa-dev vulkan-headers vulkan-tools \
         libx11-dev libxext-dev libxfixes-dev libxxf86vm-dev libxrandr-dev libxshmfence-dev libxcb-dev ;;
-    dnf) packages gcc gcc-c++ meson ccache ninja-build pkgconf-pkg-config python3-mako python3-pyyaml \
+    dnf) set -- gcc gcc-c++ meson ccache ninja-build pkgconf-pkg-config python3-mako python3-pyyaml \
         python3-ply python3-packaging bison flex patch curl xz glslang libdrm-devel expat-devel libzstd-devel zlib-ng-compat-devel \
         elfutils-libelf-devel wayland-devel wayland-protocols-devel libglvnd-devel vulkan-headers vulkan-tools \
         libX11-devel libXext-devel libXfixes-devel libXxf86vm-devel libXrandr-devel libxshmfence-devel libxcb-devel ;;
-    pacman|recovery) packages base-devel meson ccache ninja pkgconf python-mako python-yaml python-ply python-packaging bison flex \
+    pacman|recovery) set -- base-devel meson ccache ninja pkgconf python-mako python-yaml python-ply python-packaging bison flex \
         patch curl xz glslang libdrm expat zstd zlib libelf wayland wayland-protocols libglvnd vulkan-headers \
         vulkan-tools libx11 libxext libxfixes libxxf86vm libxrandr libxshmfence libxcb ;;
-    zypper) packages gcc gcc-c++ make meson ccache ninja pkgconf-pkg-config python3-Mako python3-PyYAML \
+    zypper) set -- gcc gcc-c++ make meson ccache ninja pkgconf-pkg-config python3-Mako python3-PyYAML \
         python3-ply python3-packaging bison flex patch curl xz glslang-devel libdrm-devel libexpat-devel libzstd-devel zlib-devel \
         libelf-devel wayland-devel wayland-protocols-devel libglvnd-devel vulkan-headers vulkan-tools \
         libX11-devel libXext-devel libXfixes-devel libXxf86vm-devel libXrandr-devel libxshmfence-devel libxcb-devel ;;
-    xbps) packages base-devel meson ccache ninja pkg-config python3-Mako python3-yaml python3-ply python3-packaging bison flex \
+    xbps) set -- base-devel meson ccache ninja pkg-config python3-Mako python3-yaml python3-ply python3-packaging bison flex \
         patch curl xz glslang libdrm-devel expat-devel libzstd-devel zlib-devel elfutils-devel \
         wayland-devel wayland-protocols libglvnd-devel Vulkan-Headers Vulkan-Tools \
         libX11-devel libXext-devel libXfixes-devel libXxf86vm-devel libXrandr-devel libxshmfence-devel libxcb-devel ;;
     esac
+GPU_HEAD
+    if [ "${1:-}" != inputs ]; then render_discovery_packages; fi
+    cat <<'GPU_HEAD'
+    packages "$@"
     if [ "$gpu" = panvk ]; then
         # PanVK compiles OpenCL shaders at build time. The translator must
         # match the distribution's LLVM ABI.

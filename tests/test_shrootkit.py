@@ -3493,7 +3493,7 @@ locale() { cat available; }
         new_video, updated = generate(source.replace('libva_sha=', 'libva_sha=0', 1))
         self.assertNotEqual(payload, updated)
         self.assertEqual(digest, new_video)
-        discovery, updated = generate(source.replace('packages libpci3 ;;', 'packages other-pci ;;'))
+        discovery, updated = generate(source.replace('libpci3 ;;', 'other-pci ;;'))
         self.assertNotEqual(payload, updated)
         self.assertEqual(digest, discovery)
         rebuilt, _ = generate(source.replace('-Dgallium-drivers=zink,softpipe', '-Dgallium-drivers=zink'))
@@ -3869,16 +3869,19 @@ echo "$gpu"
 
     def test_render_discovery_dependencies(self):
         setup = self.run_script('--print-graphics-setup').stdout
-        begin = setup.index('    case "$family" in\n        apt|zypper) packages libpci3')
-        dependencies = setup[begin:setup.index('\n    esac', begin) + len('\n    esac')]
+        begin = setup.index('    if [ "$build_phase" != build ]; then')
+        dependencies = setup[begin:setup.index('    [ "$build_phase" != dependencies ] || exit 0', begin)]
         for family, package in (('apt', 'libpci3'), ('zypper', 'libpci3'), ('apk', 'pciutils-libs'),
                                 ('dnf', 'pciutils-libs'), ('pacman', 'pciutils'),
                                 ('recovery', 'pciutils'), ('xbps', 'pciutils')):
             with self.subTest(family=family):
                 result = subprocess.check_output(['sh', '-eu', '-c',
-                    'packages() { echo "$@"; }\n' + dependencies],
-                    env=dict(self.environment, family=family), text=True, timeout=5)
-                self.assertEqual(result.strip(), package)
+                    'packages() { printf "%s\\n" "$*"; }\n' + dependencies],
+                    env=dict(self.environment, family=family, gpu='turnip', build_phase='dependencies'),
+                    text=True, timeout=5)
+                self.assertEqual(len(result.splitlines()), 1)
+                self.assertIn('meson', result.split())
+                self.assertEqual(result.split().count(package), 1)
         self.assertIn('lib.getLib pkgs.pciutils', self.run_script('--print-nixos-module').stdout)
         for payload in (setup, self.run_script('--print-graphics-setup', 'keep').stdout):
             self.assertNotIn('--hardware-video-device-path', payload)
