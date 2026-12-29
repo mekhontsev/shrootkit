@@ -950,6 +950,20 @@ PATCH
 PATCH
     fi
     cat <<'PATCH'
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -6174,7 +6174,9 @@
+    const uint32_t data[] = {0};
+    if (!is_copy_only) {
++      /* Initialize this word from the CPU. Staging it through a device-only
++       * buffer starts a submit worker even for a context used only for queries. */
+       ctx->dummy_xfb_buffer = pipe_buffer_create(&screen->base,
+-         PIPE_BIND_STREAM_OUTPUT, PIPE_USAGE_IMMUTABLE, sizeof(data));
++         PIPE_BIND_STREAM_OUTPUT, PIPE_USAGE_STREAM, sizeof(data));
+       if (!ctx->dummy_xfb_buffer)
+          goto fail;
+    }
+
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -34,4 +34,7 @@

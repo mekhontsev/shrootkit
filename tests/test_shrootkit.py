@@ -3409,6 +3409,14 @@ locale() { cat available; }
         self.assertNotIn('MDWSI', patch)
         self.assertNotIn('+   wsi_device->sw =', patch)
 
+    def test_zink_context_bootstrap_does_not_require_a_gpu_upload(self):
+        for driver in ("turnip", "panvk"):
+            with self.subTest(driver=driver):
+                patch = self.run_script("--print-mesa-patch", driver).stdout
+                context = patch.partition("+++ b/src/gallium/drivers/zink/zink_context.c\n")[2].split("\n--- ", 1)[0]
+                self.assertIn("ctx->dummy_xfb_buffer = pipe_buffer_create", context)
+                self.assertRegex(context, r"\+\s+PIPE_BIND_STREAM_OUTPUT, PIPE_USAGE_STREAM, sizeof\(data\)")
+
     def test_zink_kms_requires_prime_import_not_just_a_render_fd(self):
         for driver in ("turnip", "panvk"):
             patch = self.run_script("--print-mesa-patch", driver).stdout
